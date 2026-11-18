@@ -1,0 +1,52 @@
+From 740988d2f00a62302edf0f365ae2c448efe6450d Mon Sep 17 00:00:00 2001
+From: oneup03 <oneup03@gmail.com>
+Date: Wed, 18 Nov 2026 11:06:15 -0600
+Subject: [PATCH 44/46] thread_queue_insert refuses a thread already in the
+ queue
+
+A thread linked into a queue it is already in closes the queue into a
+cycle (a thread whose next is itself), and every later walk of that
+queue spins: a hang with nothing in the log. Banjo-Tooie's PC ports
+both hit one, from a thread that was in the running queue and a message
+queue's waiters at once; the cause they met, osStartThread on a waiting
+thread, is fixed in osStartThread. Any other such insert is still a bug
+elsewhere, and a fatal one, so the insert now walks the queue first,
+leaves a thread it finds where it is, and reports it on stderr: the
+cause stays visible instead of hanging the game. The walk is over the
+few threads a queue holds.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ultramodern/src/threadqueue.cpp | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/ultramodern/src/threadqueue.cpp b/ultramodern/src/threadqueue.cpp
+index 1f5f75a..a950f64 100644
+--- a/ultramodern/src/threadqueue.cpp
++++ b/ultramodern/src/threadqueue.cpp
+@@ -1,4 +1,5 @@
+ #include <cassert>
++#include <cstdio>
+ 
+ #include "ultramodern/ultramodern.hpp"
+ 
+@@ -15,6 +16,16 @@ void ultramodern::thread_queue_insert(RDRAM_ARG PTR(PTR(OSThread)) queue_, PTR(O
+     PTR(OSThread)* cur = queue_to_ptr(PASS_RDRAM queue_);
+     OSThread* toadd = TO_PTR(OSThread, toadd_); 
+     debug_printf("[Thread Queue] Inserting thread %d into queue 0x%08X\n", toadd->id, (uintptr_t)queue_);
++    // A thread already in this queue stays where it is: linked in a second
++    // time, it would close the queue into a cycle that every later walk of it
++    // spins in. Each such insert is a bug elsewhere, so it is reported.
++    for (PTR(OSThread)* it = cur; *it != NULLPTR; it = &TO_PTR(OSThread, *it)->next) {
++        if (*it == toadd_) {
++            fprintf(stderr, "[Thread Queue] thread %d is already in queue 0x%08X: not inserted again\n",
++                (int)toadd->id, (unsigned)(uintptr_t)queue_);
++            return;
++        }
++    }
+     while (*cur && TO_PTR(OSThread, *cur)->priority > toadd->priority) {
+         cur = &TO_PTR(OSThread, *cur)->next;
+     }
+-- 
+2.56.0
+

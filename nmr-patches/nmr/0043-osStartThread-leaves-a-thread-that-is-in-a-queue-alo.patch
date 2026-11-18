@@ -1,0 +1,53 @@
+From 67711c26353e0bce92276b7f1d05cea5827efd68 Mon Sep 17 00:00:00 2001
+From: oneup03 <oneup03@gmail.com>
+Date: Wed, 18 Nov 2026 11:05:42 -0600
+Subject: [PATCH 43/46] osStartThread leaves a thread that is in a queue alone
+
+libultra's osStartThread changes only a stopped or waiting thread; one
+that is running or already runnable is left as it is. The runtime's
+version inserted the thread into the running queue whatever it was
+doing, and a thread in two queues, or linked into one twice, closes a
+queue into a cycle that every later walk of it spins in.
+
+Banjo-Tooie's controller code (func_80016810) does, once a frame,
+osStopThread(joy thread); osContStartReadData; osStartThread(joy
+thread), with the joy thread waiting on the SI message queue. On the N64
+the pair is a no-op: the stopped waiter goes back to wait. Here
+osStopThread cannot stop another thread, and the start put the waiting
+thread in the running queue too; both of Banjo-Tooie's PC ports met the
+resulting cycle and refused the second insert.
+
+A thread that is the caller, or that is in any queue (the running queue
+or a message queue's waiters), is now left as it is. thread_queue_pop
+and thread_queue_remove clear a thread's queue, so the test is exact.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ultramodern/src/threads.cpp | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/ultramodern/src/threads.cpp b/ultramodern/src/threads.cpp
+index 805fa50..d989fc3 100644
+--- a/ultramodern/src/threads.cpp
++++ b/ultramodern/src/threads.cpp
+@@ -332,6 +332,17 @@ extern "C" void osStartThread(RDRAM_ARG PTR(OSThread) t_) {
+ 
+     // If this is a game thread, insert the new thread into the running queue and then check the running queue.
+     if (thread_self) {
++        // Only a thread in no queue is started: one that never ran, or one
++        // that stopped itself. A thread that runs or is in the running queue
++        // stays as it is, as in libultra. So does one waiting in a message
++        // queue: osStopThread cannot take another thread out of its queue
++        // here, so the stop-and-start libultra makes a no-op (a stopped
++        // waiter is put back to wait) is one here too. Put in the running
++        // queue as well, the thread would be in two queues, and a queue it
++        // was linked into twice would close into a cycle.
++        if (t_ == thread_self || t->queue != NULLPTR) {
++            return;
++        }
+         ultramodern::schedule_running_thread(PASS_RDRAM t_);
+         ultramodern::check_running_queue(PASS_RDRAM1);
+     }
+-- 
+2.56.0
+

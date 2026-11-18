@@ -1,0 +1,58 @@
+From fa3e4b3961e10fb4e3711bc2ac54fa1ec3c88f2f Mon Sep 17 00:00:00 2001
+From: oneup03 <oneup03@gmail.com>
+Date: Wed, 18 Nov 2026 11:35:24 -0600
+Subject: [PATCH 45/46] Keep OSThread's context pointer at 0x20 on a 32-bit
+ host
+
+The runtime keeps its host pointer to a thread's context in the game's
+OSThread, after the words libultra fills. On a 64-bit host the pointer
+aligns to 0x20, leaving 0x1C (libultra's thread profiler pointer,
+thprof) as padding; on a 32-bit host it sat at 0x1C itself. Banjo-Tooie
+(Rare's libultra) stores its odd float registers' save area there right
+after osCreateThread, so on the 3DS the game overwrote the context
+pointer, and the first osStartThread signalled a semaphore at an N64
+address (a data abort in Azahar). thprof is now a named word, so context
+is at 0x20 on every host, as on the desktop; a static_assert keeps it
+there. Nothing else reads OSThread by offset.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ultramodern/include/ultramodern/ultra64.h | 5 +++++
+ ultramodern/src/threads.cpp               | 5 +++++
+ 2 files changed, 10 insertions(+)
+
+diff --git a/ultramodern/include/ultramodern/ultra64.h b/ultramodern/include/ultramodern/ultra64.h
+index 7858317..0a95e4d 100644
+--- a/ultramodern/include/ultramodern/ultra64.h
++++ b/ultramodern/include/ultramodern/ultra64.h
+@@ -103,6 +103,11 @@ typedef struct OSThread_t {
+     uint16_t state;
+     OSId id;
+     int32_t pad3;
++    // libultra's thread profiler pointer (thprof), which a game may use for
++    // its own: Banjo-Tooie (Rare) keeps its odd float registers' save area
++    // there. Named, so that context below is at 0x20 on a 32-bit host as it
++    // is on a 64-bit one (aligned past this word).
++    PTR(void) thprof;
+     UltraThreadContext* context; // An actual pointer regardless of platform
+     int32_t sp;
+ } OSThread;
+diff --git a/ultramodern/src/threads.cpp b/ultramodern/src/threads.cpp
+index d989fc3..11405c8 100644
+--- a/ultramodern/src/threads.cpp
++++ b/ultramodern/src/threads.cpp
+@@ -10,6 +10,11 @@
+ 
+ #include "ultramodern/ultra64.h"
+ #include "ultramodern/ultramodern.hpp"
++
++#include <cstddef>
++// The host's pointer in a game's OSThread stays clear of the words libultra
++// gives the game (up to thprof at 0x1C), on every host.
++static_assert(offsetof(OSThread, context) == 0x20, "OSThread::context must be at 0x20");
+ #include "blockingconcurrentqueue.h"
+ 
+ #include "ultramodern/threads.hpp"
+-- 
+2.56.0
+

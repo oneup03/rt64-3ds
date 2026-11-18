@@ -1,0 +1,111 @@
+From 6b48a1233c274a4abaa508be8bf7bb3e6a1b25cc Mon Sep 17 00:00:00 2001
+From: oneup03 <oneup03@gmail.com>
+Date: Wed, 18 Nov 2026 11:49:03 -0600
+Subject: [PATCH 46/46] Hold the DP completion while the RDP is frozen
+
+The runtime stored the RDP's freeze bit for osDpGetStatus, but a list's
+completion went out whatever the bit said. On the N64 a frozen RDP does
+not run its list, so the completion comes only after the bit clears.
+
+Banjo-Tooie freezes the RDP when a frame is done (func_800142F0), has
+its VI thread swap the framebuffer, and clears the bit once the VI shows
+the new one (func_8001443C). The third frame's list was submitted while
+frozen and reported done at once; the game took that completion in the
+frozen state, sent no frame-done message, and after unfreezing waited
+for a completion that had already come: the game stopped after three
+frames (seen in Azahar, and by the ReTooie PC port).
+
+osDpSetStatus now tells the runtime when the bit changes
+(ultramodern::set_dp_frozen); dp_complete holds a completion while the
+RDP is frozen, and the held ones are sent when it thaws. A game that
+never freezes the RDP, or submits nothing while it is frozen, sees no
+change.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ librecomp/src/dp.cpp                          |  7 ++++++
+ .../include/ultramodern/ultramodern.hpp       |  3 +++
+ ultramodern/src/events.cpp                    | 23 +++++++++++++++++++
+ 3 files changed, 33 insertions(+)
+
+diff --git a/librecomp/src/dp.cpp b/librecomp/src/dp.cpp
+index 97dbd8e..6780921 100644
+--- a/librecomp/src/dp.cpp
++++ b/librecomp/src/dp.cpp
+@@ -1,4 +1,5 @@
+ #include "recomp.h"
++#include "ultramodern/ultramodern.hpp"
+ 
+ enum class RDPStatusBit {
+     XbusDmem = 0,
+@@ -38,7 +39,13 @@ extern "C" void osDpGetStatus_recomp(uint8_t* rdram, recomp_context* ctx) {
+ }
+ 
+ extern "C" void osDpSetStatus_recomp(uint8_t* rdram, recomp_context* ctx) {
++    constexpr uint32_t freeze = 1U << (int)RDPStatusBit::Freeze;
++    const bool was_frozen = (rdp_state & freeze) != 0;
+     update_bit(rdp_state, ctx->r4, RDPStatusBit::XbusDmem);
+     update_bit(rdp_state, ctx->r4, RDPStatusBit::Freeze);
+     update_bit(rdp_state, ctx->r4, RDPStatusBit::Flush);
++    const bool frozen = (rdp_state & freeze) != 0;
++    if (frozen != was_frozen) {
++        ultramodern::set_dp_frozen(frozen);
++    }
+ }
+diff --git a/ultramodern/include/ultramodern/ultramodern.hpp b/ultramodern/include/ultramodern/ultramodern.hpp
+index d3ca7cf..80cb879 100644
+--- a/ultramodern/include/ultramodern/ultramodern.hpp
++++ b/ultramodern/include/ultramodern/ultramodern.hpp
+@@ -180,6 +180,9 @@ bool is_entrypoint_thread();
+ bool is_game_thread();
+ void submit_rsp_task(RDRAM_ARG PTR(OSTask) task);
+ void send_si_message();
++// The RDP's freeze bit changed (osDpSetStatus): while it is set, a finished
++// display list's DP completion is held, and it is sent when the bit clears.
++void set_dp_frozen(bool frozen);
+ uint32_t get_speed_multiplier();
+ 
+ // Time
+diff --git a/ultramodern/src/events.cpp b/ultramodern/src/events.cpp
+index 9a0ec0f..cfe03cb 100644
+--- a/ultramodern/src/events.cpp
++++ b/ultramodern/src/events.cpp
+@@ -272,12 +272,35 @@ void sp_complete() {
+     ultramodern::enqueue_external_message_src(events_context.sp.mq, events_context.sp.msg, false, ultramodern::EventMessageSource::Sp);
+ }
+ 
++// The RDP's freeze bit (osDpSetStatus): a frozen RDP does not run its
++// command list, so a list's completion waits for the bit to clear, as on
++// the N64. Banjo-Tooie freezes the RDP when a frame is done and clears the
++// bit once the VI shows the new framebuffer; a list it submits meanwhile
++// must not report done before that. Guarded by message_mutex.
++static bool dp_frozen = false;
++static int dp_completions_held = 0;
++
+ void dp_complete() {
+     uint8_t* rdram = events_context.rdram;
+     std::lock_guard lock{ events_context.message_mutex };
++    if (dp_frozen) {
++        dp_completions_held++;
++        return;
++    }
+     ultramodern::enqueue_external_message_src(events_context.dp.mq, events_context.dp.msg, false, ultramodern::EventMessageSource::Dp);
+ }
+ 
++void ultramodern::set_dp_frozen(bool frozen) {
++    uint8_t* rdram = events_context.rdram;
++    std::lock_guard lock{ events_context.message_mutex };
++    dp_frozen = frozen;
++    if (!frozen) {
++        for (; dp_completions_held > 0; dp_completions_held--) {
++            ultramodern::enqueue_external_message_src(events_context.dp.mq, events_context.dp.msg, false, ultramodern::EventMessageSource::Dp);
++        }
++    }
++}
++
+ // The list in send_dl: whether it has been reported drawn, and how long it
+ // waited for the graphics thread (graphics thread only).
+ static bool list_drawn_reported = false;
+-- 
+2.56.0
+

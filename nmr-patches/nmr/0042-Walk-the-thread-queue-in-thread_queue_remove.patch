@@ -1,0 +1,76 @@
+From b7b3a3180fbbdf73523d046478cd3e5adf6c94d8 Mon Sep 17 00:00:00 2001
+From: oneup03 <oneup03@gmail.com>
+Date: Wed, 18 Nov 2026 11:05:32 -0600
+Subject: [PATCH 42/46] Walk the thread queue in thread_queue_remove
+
+thread_queue_remove looked at the queue's head on every pass and stepped
+its cursor to the head's next thread, so removing a thread that was not
+at the head of a queue of two or more never returned. osSetThreadPri and
+osDestroyThread call it on another thread's queue: Banjo-Tooie hangs at
+start there. It now follows the links, returns false for a null queue
+(which would point into RDRAM's mirror on a 32-bit host), and clears the
+removed thread's queue, as thread_queue_pop does. osSetThreadPri puts
+back only a thread it took out, in the queue it was in.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ultramodern/src/threadqueue.cpp | 20 ++++++++++++++------
+ ultramodern/src/threads.cpp     |  9 ++++++---
+ 2 files changed, 20 insertions(+), 9 deletions(-)
+
+diff --git a/ultramodern/src/threadqueue.cpp b/ultramodern/src/threadqueue.cpp
+index f9c0fa1..1f5f75a 100644
+--- a/ultramodern/src/threadqueue.cpp
++++ b/ultramodern/src/threadqueue.cpp
+@@ -43,14 +43,22 @@ PTR(OSThread) ultramodern::thread_queue_pop(RDRAM_ARG PTR(PTR(OSThread)) queue_)
+ bool ultramodern::thread_queue_remove(RDRAM_ARG PTR(PTR(OSThread)) queue_, PTR(OSThread) t_) {
+     debug_printf("[Thread Queue] Removing thread %d from queue 0x%08X\n", TO_PTR(OSThread, t_)->id, (uintptr_t)queue_);
+ 
+-    PTR(PTR(OSThread)) cur = queue_;
+-    while (cur != NULLPTR) {
+-        PTR(OSThread)* cur_ptr = queue_to_ptr(PASS_RDRAM queue_);
+-        if (*cur_ptr == t_) {
+-            *cur_ptr = TO_PTR(OSThread, *cur_ptr)->next;
++    // A thread in no queue (a null queue would point into RDRAM's mirror on
++    // a 32-bit host).
++    if (queue_ == NULLPTR) {
++        return false;
++    }
++
++    // Walk the links, so a thread after the head is found too.
++    PTR(OSThread)* cur = queue_to_ptr(PASS_RDRAM queue_);
++    while (*cur != NULLPTR) {
++        if (*cur == t_) {
++            *cur = TO_PTR(OSThread, t_)->next;
++            // Out of the queue, as thread_queue_pop leaves it.
++            TO_PTR(OSThread, t_)->queue = NULLPTR;
+             return true;
+         }
+-        cur = TO_PTR(OSThread, *cur_ptr)->next;
++        cur = &TO_PTR(OSThread, *cur)->next;
+     }
+ 
+     return false;
+diff --git a/ultramodern/src/threads.cpp b/ultramodern/src/threads.cpp
+index 11e167f..805fa50 100644
+--- a/ultramodern/src/threads.cpp
++++ b/ultramodern/src/threads.cpp
+@@ -412,9 +412,12 @@ extern "C" void osSetThreadPri(RDRAM_ARG PTR(OSThread) t_, OSPri pri) {
+     if (t->priority != pri) {
+         t->priority = pri;
+ 
+-        if (t_ != ultramodern::this_thread() && t->state != OSThreadState::STOPPED) {
+-            ultramodern::thread_queue_remove(PASS_RDRAM t->queue, t_);
+-            ultramodern::thread_queue_insert(PASS_RDRAM t->queue, t_);
++        // Put a queued thread back at its new priority's place. Removing it
++        // clears t->queue, and a thread in no queue stays in none.
++        PTR(PTR(OSThread)) queue = t->queue;
++        if (t_ != ultramodern::this_thread() && t->state != OSThreadState::STOPPED &&
++            ultramodern::thread_queue_remove(PASS_RDRAM queue, t_)) {
++            ultramodern::thread_queue_insert(PASS_RDRAM queue, t_);
+         }
+ 
+         ultramodern::check_running_queue(PASS_RDRAM1);
+-- 
+2.56.0
+

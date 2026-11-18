@@ -1,0 +1,40 @@
+From d41da8a0662ade18077f968f12e5cf7c44442faa Mon Sep 17 00:00:00 2001
+From: oneup03 <oneup03@gmail.com>
+Date: Wed, 18 Nov 2026 11:08:20 -0600
+Subject: [PATCH] Keep an empty relocatable section relocatable in
+ --dump-context
+
+The context dump wrote a section's relocs only when it had some, and a
+symbols file marks a section relocatable only when it has a relocs list.
+A relocatable section with no relocations, an overlay whose code refers
+to nothing (two of Banjo-Tooie's 851), came back from its own dump as a
+fixed section at its link address, and naming it in
+relocatable_sections_path then failed ("Failed to find written section
+index of relocatable section"). The dump now writes the list, empty if
+need be, for every relocatable section.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/main.cpp | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/src/main.cpp b/src/main.cpp
+index df3ed3b..a3c3af0 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -192,8 +192,10 @@ void dump_context(const N64Recomp::Context& context, const std::unordered_map<ui
+         if (!section_funcs.empty()) {
+             print_section(func_context_file, section.name, section.rom_addr, section.ram_addr, section.size);
+ 
+-            // Dump relocs into the function context file.
+-            if (!section.relocs.empty()) {
++            // Dump relocs into the function context file. A relocatable section
++            // gets the list even when it is empty: reading the dump back, a
++            // section with a relocs list is the one marked relocatable.
++            if (!section.relocs.empty() || section.relocatable) {
+                 fmt::print(func_context_file, "relocs = [\n");
+ 
+                 for (const N64Recomp::Reloc& reloc : section.relocs) {
+-- 
+2.56.0
+
