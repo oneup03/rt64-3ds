@@ -39,6 +39,13 @@ enum class SynthFx : uint8_t {
     Dk64,           // DK64's n_audio: an ALFx * at auxBus + 0x20, DK64's own ALFx layout
 };
 
+// How the game's wave tables (the waves its voices start) are laid out.
+enum class SynthWave : uint8_t {
+    Standard,       // libaudio's ALWaveTable: type at +8, ALADPCMloop * at +0xC, ALADPCMBook * at +0x10
+    Embedded,       // Banjo-Tooie's: VADPCM only, the loop (start, end, count, state) at +8,
+                    // the order at +0x34, the book's coefficients at +0x38, npredictors at +0xB8
+};
+
 // The game's synthesizer as the hooks read it. A flavor gives its stock
 // layout (`desc.synth = SynthFlavor::Libaudio`); a game whose build moved
 // things changes the fields (Banjo's N_ALSynth has its clock at +0x28).
@@ -55,6 +62,7 @@ struct SynthDesc {
     SynthFx fx = SynthFx::Embedded;
     bool fx_lowpass = true;         // false: the game's microcode leaves its effect unfiltered (DK64)
     uint32_t sound_modes = 0;       // DK64: its surround, mono and headphone bytes (they move pan)
+    SynthWave wave = SynthWave::Standard;
     // ndsp channels left free above the synthesizer's (which take 1..23 - n)
     // for the game's own use (GameDesc::on_audio_ready says which).
     uint8_t reserve_channels = 0;

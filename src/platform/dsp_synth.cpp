@@ -76,12 +76,44 @@ void rom_read(uint32_t addr, uint8_t* dst, size_t n, const uint8_t* rdram) {
     for (size_t i = 0; i < n; i++) dst[i] = addr + i < rom.size() ? rom[addr + i] : 0;
 }
 
-// libaudio's ALWaveTable (with its ALADPCMBook and ALADPCMloop / ALRawLoop).
-bool read_wave(const uint8_t* rd, uint32_t w, Wave& out) {
+// A book's coefficients, order 2, as the decoder multiplies them.
+void read_book(const uint8_t* rd, uint32_t coefs, Wave& out) {
+    for (uint32_t p = 0; p < out.npred; p++) {
+        int32_t c1[8], c2[8];
+        for (int k = 0; k < 8; k++) {
+            c1[k] = rh(rd, coefs + 2 * (p * 16 + k));
+            c2[k] = rh(rd, coefs + 2 * (p * 16 + 8 + k));
+        }
+        ahle::adpcm_book(out.book[p], c1, c2);
+    }
+}
+
+// Banjo-Tooie's wave table (SynthWave::Embedded): the loop and the book
+// inside it, as its ADPCM filter reads them (its microcode loads the book
+// from +0x38, sized from +0x34 and +0xB8). VADPCM only: the table has no
+// type field, and the game's filter always decodes.
+bool read_wave_embedded(const uint8_t* rd, uint32_t w, Wave& out) {
+    out.type = 0;
+    if (rw(rd, w + 0x34) != 2) return false;       // order 2, as the microcode decodes
+    out.npred = rw(rd, w + 0xB8);
+    if (out.npred == 0 || out.npred > 4) return false;   // room for four
+    read_book(rd, w + 0x38, out);
+    out.loop_start = rw(rd, w + 8);
+    out.loop_end = rw(rd, w + 12);
+    out.loop_count = rw(rd, w + 16);
+    for (int k = 0; k < 16; k++) out.loop_state[k] = rh(rd, w + 20 + 2 * k);
+    out.loop = out.loop_count != 0 && out.loop_end > out.loop_start && out.loop_end <= wave_samples(out);
+    return true;
+}
+
+// The wave table a start names: libaudio's ALWaveTable (with its
+// ALADPCMBook and ALADPCMloop / ALRawLoop), or the game's own layout.
+bool read_wave(const uint8_t* rd, uint32_t w, recomp3ds::SynthWave layout, Wave& out) {
     if (!is_ptr(w)) return false;
     out = Wave{};
     out.base = rw(rd, w);
     out.len = rw(rd, w + 4);
+    if (layout == recomp3ds::SynthWave::Embedded) return read_wave_embedded(rd, w, out);
     out.type = rb(rd, w + 8);
     const uint32_t loop = rw(rd, w + 12);
     if (out.type == 0) {
@@ -89,14 +121,7 @@ bool read_wave(const uint8_t* rd, uint32_t w, Wave& out) {
         if (!is_ptr(book) || rw(rd, book) != 2) return false;       // order 2, as the microcode decodes
         out.npred = rw(rd, book + 4);
         if (out.npred == 0 || out.npred > 16) return false;
-        for (uint32_t p = 0; p < out.npred; p++) {
-            int32_t c1[8], c2[8];
-            for (int k = 0; k < 8; k++) {
-                c1[k] = rh(rd, book + 8 + 2 * (p * 16 + k));
-                c2[k] = rh(rd, book + 8 + 2 * (p * 16 + 8 + k));
-            }
-            ahle::adpcm_book(out.book[p], c1, c2);
-        }
+        read_book(rd, book + 8, out);
         if (is_ptr(loop)) {
             out.loop_start = rw(rd, loop);
             out.loop_end = rw(rd, loop + 4);
@@ -779,13 +804,19 @@ extern "C" void recomp3ds_synth_hook(uint8_t* rdram, void* ctx_, int which) {
         case RECOMP3DS_SYNTH_START_VOICE:
         case RECOMP3DS_SYNTH_START_VOICE_PARAMS: {
             Wave wave;
-            if (!read_wave(rdram, arg(0), wave)) {
+            if (!read_wave(rdram, arg(0), g_desc.wave, wave)) {
                 // Silent, where the microcode would have played something:
                 // the first few logged with what the wave holds.
                 g_st_unplayable = g_st_unplayable + 1;
                 static int said = 0;
                 const uint32_t w = arg(0);
-                if (said < 8 && is_ptr(w)) {
+                if (said < 8 && is_ptr(w) && g_desc.wave == recomp3ds::SynthWave::Embedded) {
+                    said++;
+                    fprintf(stderr, "dsp-synth: a wave it can't play: %08lx, %lu bytes, order %ld, %ld predictors\n",
+                            (unsigned long)w, (unsigned long)rw(rdram, w + 4),
+                            (long)(int32_t)rw(rdram, w + 0x34), (long)(int32_t)rw(rdram, w + 0xB8));
+                }
+                else if (said < 8 && is_ptr(w)) {
                     said++;
                     const uint32_t book = rw(rdram, w + 16);
                     fprintf(stderr, "dsp-synth: a wave it can't play: %08lx type %u, %lu bytes, book %08lx (order %ld, %ld predictors)\n",

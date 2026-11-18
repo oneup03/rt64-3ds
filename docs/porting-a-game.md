@@ -810,13 +810,18 @@ are set after it:
 
 | field | default | set by |
 |---|---|---|
-| `synth_global` | — | n_audio: the address of `n_syn` (Banjo 0x80276E84, DK64 0x807563E4) |
+| `synth_global` | — | n_audio: the address of `n_syn` (Banjo 0x80276E84, DK64 0x807563E4, Banjo-Tooie 0x800411F4) |
 | `param_samples`, `cur_samples`, `aux_bus` | 0x1C, 0x20, 0x34 | Banjo: 0x28, 0x2C, 0x40 (Rare's three player slots move the fields 0xC) |
 | `param_list`, `lame_list` | 0x2C, 0x14 | Banjo: 0x38, 0x20 |
 | `pvoice_offset` | libaudio 0xD8, n_audio 0x88 | the physical voice's steal delay |
-| `start_t_stack` | libaudio 28, n_audio 24 | DK64: 36 |
-| `fx`, `fx_lowpass` | `Embedded` / `Pointer`, true | DK64: `SynthFx::Dk64`, false |
-| `sound_modes` | 0 | DK64: 0x807FF0F0 (mono and headphones move pan) |
+| `start_t_stack` | libaudio 28, n_audio 24 | DK64 and Banjo-Tooie: 36 |
+| `fx`, `fx_lowpass` | `Embedded` / `Pointer`, true | DK64: `SynthFx::Dk64`, false; Banjo-Tooie: `SynthFx::Dk64`, true |
+| `sound_modes` | 0 | DK64: 0x807FF0F0, Banjo-Tooie: 0x8007EA30 (mono and headphones move pan) |
+| `wave` | `SynthWave::Standard` | Banjo-Tooie: `SynthWave::Embedded`, its own wave tables with the loop and the book inside them (no pointers: every start was unplayable with the stock reader) |
+
+Banjo-Tooie's n_audio is DK64's build (stock N_ALSynth, the ten-argument
+StartVoiceParams, no plain StartVoice), not Banjo-Kazooie's; its microcode
+is a third one, which runs the effect's low-pass.
 
 What the synthesizers turned out to do, from their compiled code:
 - libaudio's envelope mixer **squares** the volume (`vol * vol >> 15`) and
@@ -853,6 +858,7 @@ buffer to the AI, whose clock the DSP's events keep (silence).
 | Goemon | 0x80047B40 | s1 | s3 | s4 |
 | Banjo | 0x8025C974 | 0 (`n_syn`) | s3 | s6 |
 | DK64 | 0x80739B90 | 0 (`n_syn`) | `MEM_W(0x4C, sp)` | `MEM_W(0x34, sp)` |
+| Banjo-Tooie | 0x8002169C | 0 (`n_syn`) | `MEM_W(0x4C, sp)` | `MEM_W(0x38, sp)` |
 
 N64Recomp emits a hook after the branch label at its address, so both paths
 into the build loop run it.
