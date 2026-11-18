@@ -657,7 +657,11 @@ one asked for meanwhile is refused, and the touch screen says so. Then
 `tools/dl_test` renders it with the RDP's own formulas (`DL_GBI=f3dex
 DL_SCREEN=292x216 DL_RTT=1 DL_RENDER=out.ppm`; `DL_VI_ORIGINS=a023f4,a983f4`
 names the VI origins the log noted, for a game whose presented buffers sit
-above the 8 MB mark), `DL_DUMP` lists every draw,
+above the 8 MB mark; `DL_REF_RTT=1` draws the off-screen images the list
+renders and then samples, which the capture's RDRAM never holds, as only
+the console's GPU drew them: without it Banjo-Tooie's shadow image, drawn
+back over its frames, came out white, in the previous frame's and the
+in-between's renders too), `DL_DUMP` lists every draw,
 and `DL_TEXDUMP` writes chosen draws' textures (`DL_IMAGE_TILES` for
 `merge_image_tiles`, `DL_PASS_OVER` times the frame cap's state-only run,
 `DL_DEFER=1` and `DL_DEFER_THREAD=1` the reader's deferrals, `DL_COPY_CHECK=1`

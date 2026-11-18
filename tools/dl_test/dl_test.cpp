@@ -178,7 +178,7 @@ int main(int argc, char** argv) {
             if (const char* out = getenv("DL_PREV_RENDER")) {
                 RefOptions o;
                 o.geo = geo;
-                o.model_images = getenv("DL_FRAME_COPY") != nullptr;
+                o.model_images = getenv("DL_REF_RTT") != nullptr || getenv("DL_FRAME_COPY") != nullptr;
                 printf("reference render of the list before -> %s: %s\n", out, ref_render(rdram.data(), before, o, out) ? "ok" : "failed");
             }
             memcpy(rdram.data(), cur_rdram.data(), mem);
@@ -341,7 +341,7 @@ int main(int argc, char** argv) {
         if (const char* out = getenv("DL_INTERP_RENDER")) {
             RefOptions o;
             o.geo = geo;
-            o.model_images = getenv("DL_FRAME_COPY") != nullptr;
+            o.model_images = getenv("DL_REF_RTT") != nullptr || getenv("DL_FRAME_COPY") != nullptr;
             printf("reference render of the in-between -> %s: %s\n", out, ref_render(rdram.data(), rebuilt, o, out) ? "ok" : "failed");
         }
         if (const char* e = getenv("DL_REWEIGHT")) {
