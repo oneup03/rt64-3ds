@@ -522,8 +522,8 @@ int main(int argc, char** argv) {
             const auto& t = d.tex[0];
             if (!t.valid || !t.block) continue;
             block++;
-            uint32_t rw = t.pitch / 8, bad = 0;
-            for (uint32_t y = 0; y < t.height; y++) if (((((uint32_t)t.load_word + y * rw + rw / 2) * t.dxt >> 11) & 1) != (y & 1)) bad++;
+            uint32_t bad = 0;
+            for (uint32_t y = 0; y < t.height; y++) if (rt64_3ds::block_row_odd(t, y) != (y & 1)) bad++;
             if (bad) {
                 swapped++;
                 if (swapped <= 12) printf("  swap: tex %06x fmt %u siz %u %ux%u pitch %u dxt %u word %u: %u rows\n", t.addr, t.fmt, t.siz, t.width, t.height, t.pitch, t.dxt, t.load_word, bad);
@@ -601,17 +601,30 @@ int main(int argc, char** argv) {
         printf("copy check: %zu textures, %zu differ, %zu bytes copied\n", checked, differ, bytes);
     }
     if (const char* list = getenv("DL_TEXDUMP")) {
-        // "draw[,draw...]": write both textures of those draws as PPM.
+        // "draw[,draw...]": write both textures of those draws as PPM, and a
+        // mipmapped one's further levels (draw..._tex0_lv1.ppm, ...);
+        // "mips": every mipmapped draw's.
         const char* dir = getenv("DL_TEXDIR") ? getenv("DL_TEXDIR") : ".";
-        for (const char* p = list; *p;) {
-            int i = atoi(p);
-            if (i >= 0 && (size_t)i < frame.draws.size()) {
-                for (int t = 0; t < 2; t++) {
-                    char path[512];
-                    snprintf(path, sizeof(path), "%s/draw%03d_tex%d.ppm", dir, i, t);
-                    if (dump_texture(rdram.data(), frame, frame.draws[i].tex[t], path)) printf("wrote %s\n", path);
+        auto dump_draw = [&](size_t i) {
+            for (int t = 0; t < 2; t++) {
+                const rt64_3ds::TexDesc& d = frame.draws[i].tex[t];
+                char path[512];
+                snprintf(path, sizeof(path), "%s/draw%03zu_tex%d.ppm", dir, i, t);
+                if (dump_texture(rdram.data(), frame, d, path)) printf("wrote %s (%06x %ux%u fmt %u/%u, %u levels)\n", path, d.addr, d.width, d.height, d.fmt, d.siz, d.levels);
+                for (uint32_t k = 1; k < d.levels && d.mip_index + k - 1 < frame.mips.size(); k++) {
+                    rt64_3ds::TexDesc lv = frame.mips[d.mip_index + k - 1];
+                    snprintf(path, sizeof(path), "%s/draw%03zu_tex%d_lv%u.ppm", dir, i, t, k);
+                    if (dump_texture(rdram.data(), frame, lv, path)) printf("wrote %s (%06x %ux%u fmt %u/%u)\n", path, lv.addr, lv.width, lv.height, lv.fmt, lv.siz);
                 }
             }
+        };
+        const bool all_mips = strcmp(list, "mips") == 0;
+        for (size_t i = 0; all_mips && i < frame.draws.size(); i++) {
+            if (frame.draws[i].tex[0].levels > 1 || frame.draws[i].tex[1].levels > 1) dump_draw(i);
+        }
+        for (const char* p = list; *p && !all_mips;) {
+            int i = atoi(p);
+            if (i >= 0 && (size_t)i < frame.draws.size()) dump_draw((size_t)i);
             while (*p && *p != ',') p++;
             if (*p == ',') p++;
         }

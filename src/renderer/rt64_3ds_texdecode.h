@@ -15,26 +15,35 @@ inline uint8_t tex_rb(const uint8_t* rdram, uint32_t a) { return rdram[(a & kRdr
 inline uint16_t tex_rh(const uint8_t* rdram, uint32_t a) { return *(const uint16_t*)(rdram + ((a & kRdramMask & ~1u) ^ 2)); }
 inline uint32_t tex_rw(const uint8_t* rdram, uint32_t a) { return *(const uint32_t*)(rdram + (a & kRdramMask & ~3u)); }
 
+// Odd-row interleave: the sampler swaps the 32-bit halves of each TMEM word
+// on odd tile rows; a block load swapped the words its own dxt counter
+// called odd. Whether the load did, for tile row ty: sampled at the middle
+// of the words the row's texels occupy, which is less than the tile's line
+// when the texels do not fill it (Rare's mipmaps: the smaller levels share
+// the base's line, side by side, and an 8x8 CI4 level's row is the first
+// half of one word of its two).
+inline uint32_t block_row_odd(const TexDesc& d, uint32_t ty) {
+    const uint32_t row_words = d.pitch / 8;
+    const uint32_t texel_bytes = (((uint32_t)d.nibble + d.width) * (4u << d.siz) + 7) / 8;
+    const uint32_t texel_words = (texel_bytes + 7) / 8;
+    const uint32_t mid = (texel_words < row_words ? texel_words : row_words) / 2;
+    return (((uint32_t)d.load_word + ty * row_words + mid) * d.dxt >> 11) & 1;
+}
+
 // Calls sink(x, y, have16, p16, r, g, b, a) for every texel of the tile:
 // have16 = the texel is an exact RGBA5551 value (RGBA16, CI with an RGBA16
 // palette) in p16; otherwise r, g, b, a hold 8-bit channels.
 template <class Sink>
 void decode_texels(const uint8_t* rdram, const TexDesc& d, const uint16_t* pal, Sink&& sink) {
-    const uint32_t row_words = d.pitch / 8;               // load iterations per texel row
     const uint32_t swap_bytes = (d.siz == 3) ? 8 : 4;     // 32-bit texels sit in two TMEM halves
     for (uint32_t y = 0; y < d.height; y++) {
         // Rows past the end of TMEM read its start again (TexDesc::wrap_rows).
         const uint32_t ty = d.wrap_rows != 0 ? y % d.wrap_rows : y;
         const uint32_t row = d.addr + ty * d.pitch;
-        // Odd-row interleave: the sampler swaps the 32-bit halves of each
-        // TMEM word on odd tile rows; a block load swapped the rows its own
-        // dxt counter called odd (sampled at the row's middle word). Rows
-        // where the two disagree read swapped (dxt 0: pre-interleaved data).
+        // Rows where the load and the sampler disagree read swapped (dxt 0:
+        // pre-interleaved data).
         uint32_t sw = 0;
-        if (d.block) {
-            uint32_t load_odd = (((uint32_t)d.load_word + ty * row_words + row_words / 2) * d.dxt >> 11) & 1;
-            if (load_odd != (y & 1)) sw = swap_bytes;
-        }
+        if (d.block && block_row_odd(d, ty) != (y & 1)) sw = swap_bytes;
         auto at = [&](uint32_t off) { return row + (off ^ sw); };
         for (uint32_t xt = 0; xt < d.width; xt++) {
             uint32_t x = xt + d.nibble;   // 4-bit formats may start mid-byte
