@@ -491,7 +491,7 @@ MatchResult match(const FrameLog& prev, FrameLog& cur, float w, bool (*world)(ui
     res.pj = (uint32_t)cur.pj.size();
     res.tiles = (uint32_t)cur.tiles.size();
     for (XfEntry& e : cur.xf) { e.prev = -1; e.rb = RigidBody(); e.interp = false; e.vpos = e.vtc = false; }
-    for (PjEntry& e : cur.pj) { e.prev = -1; e.rb = RigidBody(); e.interp = false; e.cam_vel[0] = e.cam_vel[1] = e.cam_vel[2] = 0.0f; }
+    for (PjEntry& e : cur.pj) { e.prev = -1; e.rb = RigidBody(); e.interp = false; e.cam_vel[0] = e.cam_vel[1] = e.cam_vel[2] = 0.0f; e.vel_known = false; }
     for (TileEntry& e : cur.tiles) { e.prev = -1; e.map[0] = e.map[1] = TileMap(); e.interp = false; e.du[0] = e.du[1] = e.dv[0] = e.dv[1] = 0.0f; }
     if (!prev.valid || !cur.valid) return res;
 
@@ -623,12 +623,48 @@ MatchResult match(const FrameLog& prev, FrameLog& cur, float w, bool (*world)(ui
                 camera_of(e.view, e1, f1);
                 float v[3];
                 for (int k = 0; k < 3; k++) { v[k] = e1[k] - e0[k]; e.cam_vel[k] = v[k]; }
+                e.vel_known = true;
                 const float mag = len3(v), prev_mag = len3(pp.cam_vel);
-                const bool jump = mag > g_cut_min_jump && mag > 10.0f * prev_mag;
-                const bool turn = dot3(f0, f1) < 0.7071f;
-                if (jump || turn) res.camera_cut = true;
+                // Only against a move that was measured: a load with no
+                // partner in its own list (a camera reloaded once more than
+                // the list before did) has none, not a camera at rest.
+                const bool jump = pp.vel_known && mag > g_cut_min_jump && mag > 10.0f * prev_mag;
+                const float cosine = dot3(f0, f1);
+                const bool turn = cosine < 0.7071f;
+                if ((jump || turn) && !res.camera_cut) {
+                    res.camera_cut = true;
+                    res.cut_kind = jump ? 1 : 2;
+                    res.cut_move = mag;
+                    res.cut_prev_move = prev_mag;
+                    res.cut_cos = cosine;
+                    res.cut_id = g.id;
+                }
             }
         });
+        // Not RT64: a projection loaded more often in this list than in the
+        // one before (Banjo-Tooie reloads its camera after each ortho drawn
+        // in the scene, so the count follows what is on the screen) has no
+        // partner of its own, and what it draws would show the game frame's
+        // camera in the in-between, half a frame ahead of the rest. It
+        // takes the partner of an identical load of the same group.
+        for (uint32_t i = 0; i < cur.pj.size(); i++) {
+            PjEntry& e = cur.pj[i];
+            if (e.prev >= 0) continue;
+            const uint32_t id = cur.groups[e.group].id;
+            if (id == kIdIgnore) continue;
+            for (uint32_t k = 0; k < cur.pj.size(); k++) {
+                const PjEntry& t = cur.pj[k];
+                if (t.prev < 0 || t.perspective != e.perspective || cur.groups[t.group].id != id) continue;
+                if (memcmp(&t.full, &e.full, sizeof(M4)) != 0) continue;
+                e.prev = t.prev;
+                e.rb = t.rb;
+                memcpy(e.cam_vel, t.cam_vel, sizeof(e.cam_vel));
+                e.vel_known = t.vel_known;
+                res.pj_matched++;
+                res.pj_shared++;
+                break;
+            }
+        }
     }
 
     // ---- tiles: the k-th draw of each kind with the k-th of the previous

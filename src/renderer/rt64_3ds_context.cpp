@@ -688,7 +688,7 @@ public:
                         acc_build_wait_ += built;
                         builds_++;
                         if (!ok) {
-                            if (build_skip_ == 1) inb_cut_++;
+                            if (build_skip_ == 1) { inb_cut_++; log_cut(last_match_); }
                             else if (build_skip_ == 2) inb_nothing_++;
                             else inb_diverged_++;
                             inb_count_ = 0;
@@ -836,7 +836,7 @@ public:
                          "rt64-3ds:   frame interpolation timing: waits for the screen %.1f ms per list, gfx thread %.1f ms per list (max %.1f; reading it %.1f, max %.1f), lists waited %.1f ms for the one before (max %.1f), "
                          "pair %.1f ms (expected %.1f); first in-betweens matched and built on core 1 %u (%.1f ms each, %.1f of it waited for here); "
                          "halves built on core 3 %u (%.1f ms each, %.1f of it waited for)\n"
-                         "rt64-3ds:   frame interpolation last match: transforms %u/%u/%u (vertices %u), projections %u/%u/%u, tiles %u/%u",
+                         "rt64-3ds:   frame interpolation last match: transforms %u/%u/%u (vertices %u), projections %u/%u/%u (%u of them reloads sharing a partner), tiles %u/%u",
                          interp_mode_ ? "on" : "off", presented_, inb_drawn_, (float)(acc_inb_interp_) * per_inb, (float)acc_inb_replay_ * per_inb,
                          inb_missed, inb_late_, inb_late_resync_,
                          early_drawn_ ? "waited too long for the one before" : "arrived while the last one was still drawn",
@@ -849,7 +849,7 @@ public:
                          helper_.jobs, helper_.jobs ? (float)helper_.run_ticks * ms / (float)helper_.jobs : 0.0f,
                          helper_.jobs ? (float)helper_.wait_ticks * ms / (float)helper_.jobs : 0.0f,
                          last_match_.xf, last_match_.xf_matched, last_match_.xf_interp, last_match_.vert_entries,
-                         last_match_.pj, last_match_.pj_matched, last_match_.pj_interp, last_match_.tiles, last_match_.tiles_interp);
+                         last_match_.pj, last_match_.pj_matched, last_match_.pj_interp, last_match_.pj_shared, last_match_.tiles, last_match_.tiles_interp);
                 presented_ = inb_drawn_ = inb_late_ = inb_budget_ = inb_unsafe_ = inb_unrelated_ = inb_cut_ = inb_nothing_ = inb_diverged_ = 0;
                 inb_late_resync_ = probes_ = 0;
                 acc_list_busy_ = max_list_busy_ = acc_list_read_ = max_list_read_ = acc_list_wait_ = max_list_wait_ = 0;
@@ -974,13 +974,14 @@ public:
                         covering_hud_ = hudcam_world_frames_ = hudcam_frames_ = 0;
                     }
                     fprintf(stderr, "rt64-3ds:   stereo %s: slider %.2f sep %d (%.3f) conv %.1f (manual %.1f%s) near %.1f hud %d%s aim %.1f, replay per frame left %.1f right %.1f ms "
-                            "(the right eye from the left's commands in %u of %u frames)\n",
+                            "(the right eye from the left's commands in %u of %u frames, %u of them with their off-screen images first)\n",
                             s3d_on_ ? "on" : "off", slider_, st.sep_slider, (float)st.sep_slider * 0.002f * slider_ * st.slider_gain,
                             applied_conv_, (float)st.convergence_hundredths * 0.2f, st.auto_convergence ? ", auto" : "", near_z_, st.hud_depth,
                             rt64_3ds::first_person_scene() ? " first-person" : "", aim_z_,
                             (float)acc_left_ * 1000.0f / SYSCLOCK_ARM11 / fw, (float)acc_right_ * 1000.0f / SYSCLOCK_ARM11 / fw,
-                            eye_replays_, eye_frames_);
+                            eye_replays_, eye_frames_, hoisted_frames_);
                     acc_left_ = acc_right_ = 0;
+                    hoisted_frames_ = 0;
                     eye_replays_ = eye_frames_ = 0;
                 }
                 if (rt64_3ds::render_desc().sample_drawn_frame) {
@@ -1717,7 +1718,32 @@ private:
         // into other targets between the eyes' draws (off-screen images, the
         // frame copy), nor in the GPU debug mode.
         bool eye_replay = eyes == 2 && !split && !(debug_frame && debug_sync_);
-        if (eye_replay) for (const rt64_3ds::DrawRecord& d : frame_.draws) if (d.rtt >= 0) { eye_replay = false; break; }
+        // A frame that draws into off-screen images keeps the replay when
+        // those draws can all go first, before the left eye's list: when no
+        // draw onto the eye samples an image before the frame's last draw
+        // into it. Banjo-Tooie draws the shadow image of the player in the
+        // air in most frames of its play (cleared, drawn, then laid over the
+        // frame by two rectangles), which recorded both eyes of each of
+        // those frames, in-betweens included.
+        bool hoist_rtt = false;
+        if (eye_replay) {
+            int last_into[rt64_3ds::kMaxRtt];
+            for (int k = 0; k < rt64_3ds::kMaxRtt; k++) last_into[k] = -1;
+            for (size_t i = 0; i < frame_.draws.size(); i++) {
+                const int r = frame_.draws[i].rtt;
+                if (r >= 0 && r < rt64_3ds::kMaxRtt) last_into[r] = (int)i;
+            }
+            for (int k = 0; k < rt64_3ds::kMaxRtt; k++) if (last_into[k] >= 0) hoist_rtt = true;
+            for (size_t i = 0; hoist_rtt && i < frame_.draws.size(); i++) {
+                const rt64_3ds::DrawRecord& d = frame_.draws[i];
+                if (d.rtt >= 0) continue;          // the images' own draws keep their order
+                for (int t = 0; t < 2; t++) {
+                    const int r = d.tex[t].rtt;
+                    if (d.tex[t].valid && r >= 0 && r < rt64_3ds::kMaxRtt && last_into[r] > (int)i) { hoist_rtt = false; break; }
+                }
+            }
+            if (!hoist_rtt) for (const rt64_3ds::DrawRecord& d : frame_.draws) if (d.rtt >= 0) { eye_replay = false; break; }
+        }
         u32* left_list = nullptr;
         u32 left_words = 0;
         if (eyes == 2) eye_frames_++;
@@ -1745,12 +1771,6 @@ private:
             forget_draw_state();
             if (ghost && sfd.on && !offscreen_frame) ghost_pass((uint32_t)n);
             continue;
-        }
-        if (eye_replay) {
-            // The frame's setup and the left target, apart from the draws.
-            C3Di_UpdateContext();
-            close_segment();
-            forget_draw_state();
         }
         // One record into one target (-1 the eye, kFrameTarget the copy of
         // the eye's frame, >= 0 an off-screen image).
@@ -1834,12 +1854,27 @@ private:
             const rt64_3ds::DrawRecord& d = frame_.draws[i];
             return d.count >= 3 && d.first + d.count <= n && (int)i >= draw_lo_ && (int)i <= draw_hi_ && d.screen == 0;
         };
+        if (eye_replay) {
+            if (hoist_rtt && pass == 0) {
+                // The off-screen images' draws first, in their order (above).
+                for (size_t i = 0; i < frame_.draws.size(); i++) {
+                    if (frame_.draws[i].rtt >= 0 && replayable(i)) draw_rec(i, frame_.draws[i].rtt);
+                }
+                if (cur_target_ != -1) bind_target(-1, pass);
+                hoisted_frames_++;
+            }
+            // The frame's setup and the left target, apart from the draws.
+            C3Di_UpdateContext();
+            close_segment();
+            forget_draw_state();
+        }
         if (!split) {
             for (size_t i = 0; i < frame_.draws.size(); i++) {
                 const rt64_3ds::DrawRecord& d = frame_.draws[i];
                 if (!replayable(i)) continue;
-                // Off-screen images are drawn once (in the first pass, unshifted).
-                if (d.rtt >= 0 && pass != 0) continue;
+                // Off-screen images are drawn once (in the first pass, unshifted),
+                // and already when they went first.
+                if (d.rtt >= 0 && (pass != 0 || hoist_rtt)) continue;
                 if (offscreen_frame && d.rtt < 0) continue;
                 if ((int)i == fill_skip) continue;     // the eyes were cleared to it
                 draw_rec(i, d.rtt);
@@ -2681,7 +2716,7 @@ private:
         acc_match_ += svcGetSystemTick() - tm0;
         if (behind) { inb_late_++; if (behind_resync_) inb_late_resync_++; return false; }
         if (!afford) { inb_budget_++; budget_drops_++; return false; }
-        if (last_match_.camera_cut) { inb_cut_++; return false; }
+        if (last_match_.camera_cut) { inb_cut_++; log_cut(last_match_); return false; }
         if (last_match_.xf_interp + last_match_.pj_interp + last_match_.tiles_interp == 0) { inb_nothing_++; return false; }
         wait_inbetween_vbo();
         inter_.clear();
@@ -2689,6 +2724,19 @@ private:
         (void)task;
         if (!interp_.build_inbetween(frame_, inter_)) { inb_diverged_++; return false; }
         return true;
+    }
+    // The first cuts, with what made them one (the camera's move against
+    // the one before, or its turn), for telling a scene cut from a camera
+    // that merely started moving.
+    void log_cut(const rt64_3ds::interp::MatchResult& m) {
+        if (cut_logged_ >= 30) return;
+        cut_logged_++;
+        if (m.cut_kind == 1)
+            fprintf(stderr, "rt64-3ds: frame %u: camera cut (group %08x moved %.1f units, %.1f the list before): no in-between\n",
+                    frames_, m.cut_id, m.cut_move, m.cut_prev_move);
+        else
+            fprintf(stderr, "rt64-3ds: frame %u: camera cut (group %08x turned %.0f degrees, moved %.1f units): no in-between\n",
+                    frames_, m.cut_id, std::acos(std::max(-1.0f, std::min(1.0f, m.cut_cos))) * 57.29578f, m.cut_move);
     }
     // Double eyes: the last in-between may still be on the GPU (the game's
     // frame after it was handed over without waiting for it), reading the
@@ -4864,6 +4912,7 @@ public:
         last_sa_ = last_sb_ = 1e30f;
     }
     uint32_t eye_frames_ = 0, eye_replays_ = 0; // frames drawn for two eyes / the right eye from the left's commands, this report
+    uint32_t hoisted_frames_ = 0;               // ... of which drew their off-screen images first, this report
     // The eyes' formats (RenderDesc::eye_color16 / eye_depth16), their
     // display transfer to the screen and their clear value.
     bool color16_ = false, depth16_ = false;
@@ -4959,6 +5008,7 @@ public:
     uint32_t inb_after60_ = 0, inb_after_unsafe_ = 0;
     uint32_t inb_rebase_ = 0;                   // the world's origin moved (RenderDesc::view_float_origin)
     float prev_origin_[3] = {};                 // the list before's origin
+    uint32_t cut_logged_ = 0;     // log_cut's lines so far
     uint32_t rebase_logged_ = 0;   // unrelated: the list before asked 60 / was unsafe
     u64 acc_vsync_ = 0, vsync_at_dl_ = 0, acc_inb_interp_ = 0, acc_inb_replay_ = 0, acc_match_ = 0;
     uint32_t presented_ = 0, inb_drawn_ = 0, inb_late_ = 0, inb_budget_ = 0, inb_unsafe_ = 0, inb_unrelated_ = 0;

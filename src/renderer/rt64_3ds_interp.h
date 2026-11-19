@@ -105,6 +105,7 @@ struct PjEntry {                  // a projection: RT64's view and projection sp
     bool interp = false;
     M4 lerped;
     float cam_vel[3] = { 0.0f, 0.0f, 0.0f };   // a world camera's last move (the cut test)
+    bool vel_known = false;       // cam_vel was measured (this load had a partner)
 };
 struct TileParams {
     uint16_t uls = 0, ult = 0, lrs = 0, lrt = 0;   // 10.2
@@ -145,6 +146,13 @@ struct MatchResult {
     uint32_t tiles = 0, tiles_interp = 0;
     uint32_t vert_entries = 0;    // transforms whose vertices are interpolated
     bool camera_cut = false;      // a world camera jumped (a scene cut)
+    // The first cut's evidence, for the log: 1 a jump, 2 a turn; the
+    // camera's move this list and the list before (units), the cosine of
+    // its turn, and the projection's group id.
+    uint8_t cut_kind = 0;
+    float cut_move = 0.0f, cut_prev_move = 0.0f, cut_cos = 1.0f;
+    uint32_t cut_id = 0;
+    uint32_t pj_shared = 0;       // projections reloaded in the list that took an identical load's partner
 };
 
 // Pairs cur's transforms with prev's as RT64 does, carries the rigid bodies
