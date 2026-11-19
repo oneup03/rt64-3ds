@@ -282,6 +282,10 @@ bool cstick_camera_analog();
 // that hides itself can stay up (the game's patches ask through the recomp
 // API). The answer can change while the game runs.
 bool hud_on_bottom();
+// The settings menu is open. A game's one-shot row (Banjo-Tooie's level
+// warp) acts once it is closed, not at each value stepped through. Any
+// thread.
+bool settings_menu_open();
 // N64 buttons (N64_DUP ... N64_L) to offer on the touch screen while the
 // settings menu is closed, for mods that read buttons the game's own map
 // leaves out; 0 hides them. Any thread.

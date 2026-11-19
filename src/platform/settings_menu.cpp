@@ -1054,6 +1054,7 @@ int recomp3ds::settings_cores() { return g_cores; }
 bool recomp3ds::settings_debug_rows() { return g_debug_rows != 0; }
 bool recomp3ds::settings_perf_monitor() { return g_perf_monitor != 0; }
 bool recomp3ds::hud_on_bottom() { return g_hud_supported && g_hud_bottom != 0; }
+bool recomp3ds::settings_menu_open() { return g_open; }
 bool recomp3ds::settings_debug_capture() { return g_debug_capture != 0; }
 const recomp3ds::DebugSettings& recomp3ds::debug_settings() { return g_dbg; }
 
