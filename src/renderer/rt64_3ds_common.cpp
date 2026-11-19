@@ -14,6 +14,7 @@ volatile bool g_first_person = false;
 volatile float g_scene_convergence = 0.0f;
 volatile bool g_aim_textures = true;
 std::atomic<u64> g_keep_frames_until{0};   // keep_frames' lease: its end, in system ticks
+std::atomic<float> g_stereo_sep{0.0f};     // stereo_separation
 char g_data_dir[160] = "sdmc:/3ds";
 }
 
@@ -41,6 +42,8 @@ void rt64_3ds::set_scene_convergence(float units) {
 float rt64_3ds::scene_convergence() { return g_scene_convergence; }
 void rt64_3ds::set_aim_textures(bool on) { g_aim_textures = on; }
 bool rt64_3ds::aim_textures_on() { return g_aim_textures; }
+void rt64_3ds::set_stereo_separation(float sep) { g_stereo_sep.store(sep, std::memory_order_relaxed); }
+float rt64_3ds::stereo_separation() { return g_stereo_sep.load(std::memory_order_relaxed); }
 void rt64_3ds::keep_frames(int ms) { g_keep_frames_until = svcGetSystemTick() + (u64)ms * (SYSCLOCK_ARM11 / 1000); }
 bool rt64_3ds::keeping_frames() { return g_first_person || svcGetSystemTick() < g_keep_frames_until; }
 

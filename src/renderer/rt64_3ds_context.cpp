@@ -1788,6 +1788,12 @@ private:
                         rt64_3ds::stereo_shift(sfd, hud, d, 1, &sa, &sb);
                     }
                     else if (classes_[i] == kReticle) sa = rt64_3ds::snap_to_pixels(-sfd.aim_ndc * 200.0f, sfd.px_scale);
+                    else if (classes_[i] >= kImageDepth && classes_[i] < kImageDepth + rt64_3ds::kMaxRtt) {
+                        // Where a world vertex at the image's depth W lands:
+                        // (a w + b) / w with the world's a and b, e * sep *
+                        // (conv / W - 1); a rectangle's vertices have w 1.
+                        sb = sfd.sep * rt64_3ds::kPxPerNdc * (sfd.conv / image_depth_[classes_[i] - kImageDepth] - 1.0f);
+                    }
                     else rt64_3ds::stereo_shift(sfd, (rt64_3ds::StereoClass)classes_[i], d, 1, &sa, &sb);
                 }
                 if (sa != last_sa_ || sb != last_sb_) {
@@ -2853,7 +2859,7 @@ private:
             }
             if (minx > -geo_.x0 + 0.5f || maxx < (float)geo_.w + geo_.x0 - 0.5f || miny > 0.5f || maxy < (float)geo_.h - 0.5f) return -1;
             if (sf.on) {
-                if (i >= classes_.size() || classes_[i] == kReticle) return -1;
+                if (i >= classes_.size() || classes_[i] == kReticle || classes_[i] >= kImageDepth) return -1;
                 for (int eye = 1; eye >= -1; eye -= 2) {
                     float sa = 0.0f, sb = 0.0f;
                     rt64_3ds::stereo_shift(sf, (rt64_3ds::StereoClass)classes_[i], d, eye, &sa, &sb);
@@ -3676,6 +3682,7 @@ public:
             fprintf(stderr, "rt64-3ds: 3D %s (slider %.2f, separation %d, blanked %d)\n", sf.on ? "on" : "off", slider_, st.sep_slider, (int)vi_blanked_);
         }
         stereo_wants_depth_ = sf.on;
+        rt64_3ds::set_stereo_separation(sf.on ? sf.sep : 0.0f);
         return sf;
     }
 
@@ -3869,6 +3876,20 @@ public:
         // applied to them here, before they are flushed to the GPU.
         const float cover = rt64_3ds::cover_zoom_factor(sf.sep, geo_);
         const bool aim_textures = rt64_3ds::aim_textures_on();   // the game's pause (set_aim_textures)
+        // RenderDesc::offscreen_overlay_depth: each image's mean view
+        // distance over the perspective triangles drawn into it.
+        for (float& w : image_depth_) w = 0.0f;
+        if (desc.offscreen_overlay_depth) {
+            double sum[rt64_3ds::kMaxRtt] = {};
+            uint32_t n[rt64_3ds::kMaxRtt] = {};
+            for (const rt64_3ds::DrawRecord& d : frame_.draws) {
+                if (d.rtt < 0 || d.rtt >= rt64_3ds::kMaxRtt || d.kind != rt64_3ds::DrawRecord::Tris || !d.perspective) continue;
+                for (uint32_t v = d.first; v < d.first + d.count; v++) {
+                    if (verts[v].w > 0.0f) { sum[d.rtt] += verts[v].w; n[d.rtt]++; }
+                }
+            }
+            for (int r = 0; r < rt64_3ds::kMaxRtt; r++) if (n[r] != 0) image_depth_[r] = (float)(sum[r] / n[r]);
+        }
         bool any = false, aim_hit = false;
         float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
         for (size_t i = 0; i < frame_.draws.size(); i++) {
@@ -3925,6 +3946,10 @@ public:
                 any = true;
                 x0 = std::min(x0, a); x1 = std::max(x1, b); y0 = std::min(y0, e); y1 = std::max(y1, f);
             }
+            if (c != kReticle && d.kind == rt64_3ds::DrawRecord::TexRect && d.rtt < 0 && d.tex[0].valid && d.tex[0].rtt >= 0 &&
+                d.tex[0].rtt < rt64_3ds::kMaxRtt && image_depth_[d.tex[0].rtt] > 0.0f) {
+                c = (uint8_t)(kImageDepth + d.tex[0].rtt);
+            }
             classes_[i] = c;
             class_count_[c == kReticle ? 7 : (c < 7 ? c : 0)]++;
         }
@@ -3945,6 +3970,11 @@ public:
     }
 
     static constexpr uint8_t kReticle = 0xFF;
+    // RenderDesc::offscreen_overlay_depth: a rectangle laying off-screen image
+    // r over the frame is kImageDepth + r, shifted as the world at
+    // image_depth_[r] (0: no perspective draws went into the image).
+    static constexpr uint8_t kImageDepth = 0xF0;
+    float image_depth_[rt64_3ds::kMaxRtt] = {};
     std::vector<uint8_t> tint_;     // this frame's draws stretched as screen tints (RenderDesc::stretch_tint_quads)
     // The depth grid: 8x8 blocks of the game's frame (40x30 for 320x240).
     static constexpr int kGridColsMax = 50, kGridRowsMax = 30;

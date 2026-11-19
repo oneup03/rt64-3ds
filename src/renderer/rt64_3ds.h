@@ -137,6 +137,15 @@ struct RenderDesc {
     // since an image drawn once and sampled for many frames (Banjo's jiggy
     // transition) must not be redrawn by an in-between.
     bool inbetween_offscreen = false;
+    // With render_to_texture and 3D on: a rectangle that lays an off-screen
+    // image back over the frame takes, in the eyes, the depth of the
+    // perspective triangles drawn into that image this frame (their mean
+    // view distance), as a world draw there would. Banjo-Tooie's shadow is
+    // Banjo's silhouette drawn into an image from the world camera, flat on
+    // the ground, and laid over the frame by two rectangles, which as
+    // rectangles sat on the screen plane. Off, such rectangles are
+    // rectangles (Banjo's jiggy transition shows its image as a picture).
+    bool offscreen_overlay_depth = false;
     // Frame interpolation: a world camera that jumps between two lists is a
     // scene cut (no in-between): a move of more than this many units that
     // is also ten times the move before it. The default suits the sibling
@@ -458,6 +467,13 @@ float scene_convergence();
 // its minigame crosshair's frames).
 void set_aim_textures(bool on);
 bool aim_textures_on();
+
+// The per-eye separation the frames are drawn with (a fraction of the half
+// width at infinity, as StereoFrame::sep), 0 while 3D is off: for a game
+// that culls to its own view, the room its sides need for the eyes' shift
+// (Banjo-Tooie widens its view by it). The renderer sets it each frame.
+void set_stereo_separation(float sep);
+float stereo_separation();
 
 // Copy a region of the last finished frame (the left eye) into the game's
 // RGBA16 framebuffer in RDRAM, for game code that reads pixels (DK64's fairy
