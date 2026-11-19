@@ -210,7 +210,12 @@ decomposed interpolation per component; vertex and tile-scroll
 interpolation where the tags ask). Projections are paired by (id,
 perspective or ortho, ortho scale bucket), not k-th per tag: DK64's HUD has
 two orthos under its camera tag, and one appearing shifted the pairing and
-blended the scales. The in-between frame is the list's records with every
+blended the scales. A projection that carries the camera's view (Banjo-Tooie
+loads view times projection as one matrix) is split into the two as RT64
+does, except that the depth term comes from all three of the view's rows
+rather than the first alone, which is the camera's forward x: facing along
+z, that ratio of two near-zero fixed-point numbers moved Tooie's sky, 3e-4
+inside the far plane, past it for an in-between. The in-between frame is the list's records with every
 triangle's vertices transformed anew by the interpolated matrices
 (`Interpreter::build_inbetween`; rectangles, the HUD's 2D, lighting and
 state are the game frame's). The in-betweens of one list share its matches:

@@ -56,7 +56,8 @@ float len3(const float* v) { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] *
 float dot3(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 float dot4(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]; }
 bool any_nan(const M4& m) {
-    for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) if (std::isnan(m.m[i][j])) return true;
+    // Infinities too: a split that divided by zero falls back as a NaN does.
+    for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) if (!std::isfinite(m.m[i][j])) return true;
     return false;
 }
 
@@ -135,7 +136,18 @@ void decompose_view_proj(const M4& vp, M4& v, M4& p) {
     v.m[1][2] = -vp.m[1][3];
     v.m[2][2] = -vp.m[2][3];
     v.m[3][2] = -vp.m[3][3];
-    p.m[2][2] = vp.m[0][2] / v.m[0][2];
+    // Not RT64's vp[0][2] / v[0][2]: each of the first three rows has
+    // vp[i][2] = v[i][2] * p[2][2], and the first alone is the camera's
+    // forward x, near zero while the camera faces along z. From a
+    // fixed-point matrix that quotient was 5e-4 off at a forward x of 0.008
+    // (and is 0/0 at zero), and Banjo-Tooie's sky lies 3e-4 inside the far
+    // plane: an in-between lost the part of the sky ahead, or all of it.
+    // The least squares over the three rows weighs each by its size.
+    {
+        const float num = vp.m[0][2] * v.m[0][2] + vp.m[1][2] * v.m[1][2] + vp.m[2][2] * v.m[2][2];
+        const float den = v.m[0][2] * v.m[0][2] + v.m[1][2] * v.m[1][2] + v.m[2][2] * v.m[2][2];
+        p.m[2][2] = den > 0.0f ? num / den : NAN;
+    }
     p.m[3][2] = vp.m[3][2] - p.m[2][2] * v.m[3][2];
     p.m[0][0] = std::sqrt(vp.m[0][0] * vp.m[0][0] + vp.m[1][0] * vp.m[1][0] + vp.m[2][0] * vp.m[2][0]);
     p.m[1][1] = std::sqrt(vp.m[0][1] * vp.m[0][1] + vp.m[1][1] * vp.m[1][1] + vp.m[2][1] * vp.m[2][1]);
