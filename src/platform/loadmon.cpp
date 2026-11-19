@@ -71,12 +71,17 @@ void stop_threads() {
 bool g_wanted = true;
 bool g_released = false;      // loadmon_resume has run (the game has made its threads)
 
+// With threads to spare for only some of the monitors, the game's core and
+// the renderer's (core 2 on a New 3DS) come first (Banjo-Tooie's eight game
+// threads leave two: cores 0 and 1 were all a console showed, 2026-11-18).
+constexpr int kCoreOrder[kCores] = { 0, 2, 1, 3 };
+
 void start_threads() {
     unsigned used = 0, limit = 0;
     const bool known = recomp3ds::thread_budget(&used, &limit);
     g_running = true;
     int started = 0;
-    for (int c = 0; c < kCores; c++) {
+    for (int c : kCoreOrder) {
         if (!((g_mask >> c) & 1) || g_mon[c].calibration == 0) continue;
         if (g_mon[c].thread != nullptr) { started++; continue; }   // one that had not finished: running again
         if (known && used + 1 + kThreadsSpare > limit) break;
