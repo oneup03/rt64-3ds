@@ -161,7 +161,10 @@ private:
             if (img.w == 0) return { 0, 0, 0, 255 };
             int x = (int)floorf(u), y = (int)floorf((float)img.h - v);
             if (x < 0) x = 0; if (x >= img.w) x = img.w - 1; if (y < 0) y = 0; if (y >= img.h) y = img.h - 1;
-            return unpack(img.color[(size_t)y * img.w + x]);
+            const C4 c = unpack(img.color[(size_t)y * img.w + x]);
+            // An 8-bit image's byte is its red, read back in every channel.
+            if (d.siz == 1) return { c.r, c.r, c.r, c.r };
+            return c;
         }
         if (t == nullptr) return { 255, 255, 255, 255 };
         int s = (int)floorf(u), tt = (int)floorf(v);

@@ -174,10 +174,15 @@ struct DrawRecord {
 // jiggy transition and picture puzzles). The backend renders it into a
 // texture of pot_w x pot_h; texel coordinates that sample it arrive already
 // in that texture's texels, rows counted from its bottom.
+// An 8-bit image (siz 1: Banjo-Tooie's shadow image) holds what the RDP
+// writes there, the red channel, in its texture's red; a tile reading it
+// back gets that byte in every channel (an I8 texel, or a CI8 one with no
+// palette), which the combiner takes from red (tev_read_red).
 struct RttImage {
     uint32_t addr = 0;
     uint16_t width = 0;
     uint16_t pot_w = 0, pot_h = 0;
+    uint8_t siz = 2;                    // the colour image's texel size: 2 (16-bit) or 1 (8-bit)
 };
 constexpr int kMaxRtt = 4;
 // Storage buffers the game copies presented frames into, each with a GPU copy

@@ -3017,7 +3017,8 @@ private:
         if (d.cc_w0 != last_cc_[0] || d.cc_w1 != last_cc_[1] || d.othermode_h != last_omh_ || d.othermode_l != last_oml_ ||
             memcmp(d.prim, last_prim_, 4) != 0 || memcmp(d.env, last_env_, 4) != 0 || memcmp(d.fog, last_fog_, 4) != 0 ||
             memcmp(d.blend, last_blend_, 4) != 0 ||
-            d.prim_lod_frac != last_plf_ || d.kind != last_kind_ || d.geometry_mode != last_gm_) {
+            d.prim_lod_frac != last_plf_ || d.kind != last_kind_ || d.geometry_mode != last_gm_ ||
+            rt64_3ds::red_textures(d) != last_red_) {
             // Plans are cached: the same combiner/mode/colour set recurs across
             // draws and frames.
             // Exact key: every input plan_tev reads.
@@ -3038,6 +3039,15 @@ private:
                 plan_keys_[slot] = pk; plan_valid_[slot] = true;
                 plan = &plan_cache_[slot];
             }
+            // Textures that are an 8-bit image's render texture: read red.
+            const unsigned red = rt64_3ds::red_textures(d);
+            rt64_3ds::TevPlan red_plan;
+            if (red != 0) {
+                red_plan = *plan;
+                rt64_3ds::tev_read_red(red_plan, red);
+                plan = &red_plan;
+            }
+            last_red_ = red;
             plan_fallbacks_ = plan->fallbacks;
             if (plan->stages != last_plan_.stages || plan->buffer_color != last_plan_.buffer_color ||
                 memcmp(plan->stage, last_plan_.stage, sizeof(rt64_3ds::TevStage) * plan->stages) != 0) {
@@ -4952,6 +4962,7 @@ public:
     uint32_t last_tex_param_[2] = { 0, 0 };
     uint32_t last_cc_[2] = { 0, 0 }, last_omh_ = 0, last_oml_ = 0, last_gm_ = 0;
     uint8_t last_prim_[4] = {}, last_env_[4] = {}, last_fog_[4] = {}, last_blend_[4] = {}, last_plf_ = 0, last_kind_ = 0;
+    unsigned last_red_ = 0;                     // red_textures of the plan last applied
     rt64_3ds::TevPlan last_plan_{};
     int plan_fallbacks_ = 0;            // the current plan's inexact constants
     static constexpr uint32_t kPlanCache = 256;

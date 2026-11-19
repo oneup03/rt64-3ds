@@ -30,6 +30,12 @@ struct TevPlan {
 void plan_tev(const DrawRecord& d, TevPlan& plan);
 void apply_tev(const TevPlan& plan);
 
+// The textures (bit 0: TEXEL0, bit 1: TEXEL1) that read an 8-bit image's
+// render texture, its byte in red (RttImage); tev_read_red makes the plan's
+// reads of them take red for colour and alpha, as the RDP's I8 texels.
+unsigned red_textures(const DrawRecord& d);
+void tev_read_red(TevPlan& plan, unsigned textures);
+
 }   // namespace rt64_3ds
 
 #endif

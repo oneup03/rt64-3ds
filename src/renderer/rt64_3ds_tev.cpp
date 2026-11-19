@@ -346,6 +346,34 @@ void plan_tev(const DrawRecord& d, TevPlan& plan) {
     plan.buffer_color = buf.value();
 }
 
+unsigned red_textures(const DrawRecord& d) {
+    unsigned m = 0;
+    for (int t = 0; t < 2; t++) {
+        const TexDesc& x = d.tex[t];
+        if (x.valid && x.rtt >= 0 && x.siz == 1) m |= 1u << t;
+    }
+    return m;
+}
+
+void tev_read_red(TevPlan& plan, unsigned textures) {
+    auto reads = [&](GPU_TEVSRC s) {
+        return ((textures & 1) && s == GPU_TEXTURE0) || ((textures & 2) && s == GPU_TEXTURE1);
+    };
+    for (int k = 0; k < plan.stages; k++) {
+        TevStage& st = plan.stage[k];
+        for (int i = 0; i < 3; i++) {
+            if (reads(st.src_rgb[i])) {
+                const bool inverted = st.op_rgb[i] == GPU_TEVOP_RGB_ONE_MINUS_SRC_COLOR || st.op_rgb[i] == GPU_TEVOP_RGB_ONE_MINUS_SRC_ALPHA;
+                st.op_rgb[i] = inverted ? GPU_TEVOP_RGB_ONE_MINUS_SRC_R : GPU_TEVOP_RGB_SRC_R;
+            }
+            if (reads(st.src_a[i])) {
+                const bool inverted = st.op_a[i] == GPU_TEVOP_A_ONE_MINUS_SRC_ALPHA;
+                st.op_a[i] = inverted ? GPU_TEVOP_A_ONE_MINUS_SRC_R : GPU_TEVOP_A_SRC_R;
+            }
+        }
+    }
+}
+
 void apply_tev(const TevPlan& plan) {
     // The buffer colour is the plan's second constant: no stage writes the
     // buffer, so every PREVIOUS_BUFFER read returns it.

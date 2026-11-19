@@ -1075,6 +1075,7 @@ struct Interpreter::Impl {
     uint32_t othermode_h = 0, othermode_l = 0;
     uint32_t cc_w0 = 0, cc_w1 = 0;
     uint8_t prim[4]{}, env[4]{}, blend[4]{}, fog[4]{}, fill[4]{};
+    uint32_t fill_word = 0;             // G_SETFILLCOLOR's word: four pixels of an 8-bit image
     uint8_t prim_lod_frac = 0;
     int16_t scissor[4] = { 0, 0, 320, 240 };
     int16_t scissor_stack[8][4]{};
@@ -1409,7 +1410,12 @@ struct Interpreter::Impl {
     bool cimg_is_depth_memory() const {
         return zimg != 0 && cimg == zimg && !is_presented_fb(cimg);
     }
-    int rtt_for_cimg(uint32_t a, uint32_t width) {
+    int rtt_for_cimg(uint32_t a, uint32_t width, uint32_t siz) {
+        const int i = rtt_slot_for_cimg(a, width);
+        if (i >= 0) rtt_images[i].siz = siz == 1 ? 1 : 2;
+        return i;
+    }
+    int rtt_slot_for_cimg(uint32_t a, uint32_t width) {
         if (a == zimg) return -1;
         // A framebuffer the VI presents is on screen wherever it lives
         // (Dinosaur Planet keeps its 640x480 front-end buffers in patch RAM).
@@ -1456,7 +1462,7 @@ struct Interpreter::Impl {
     // where the PICA puts t = 0).
     void rtt_uv(const TexDesc& d, float& u, float& v) const {
         const RttImage& img = rtt_images[d.rtt];
-        uint32_t texel = (d.addr - img.addr) / 2;
+        uint32_t texel = (d.addr - img.addr) / img.siz;
         float x0 = (float)(texel % img.width), y0 = (float)(texel / img.width);
         u = x0 + u;
         v = (float)img.pot_h - (y0 + v);
@@ -1906,12 +1912,15 @@ struct Interpreter::Impl {
         // With sample_drawn_frame a block load of whole rows of an image
         // reads it too (the rims load their strips with LOADBLOCK), but only
         // an image drawn by this list: the memory is the game's to reuse.
-        if ((rtt_enabled || frame_copy) && !d.snapshot && !d.frame && (!best->block || frame_copy) && tl.siz == 2) {
+        // A 16-bit tile reads a 16-bit image, an 8-bit one an 8-bit image.
+        if ((rtt_enabled || frame_copy) && !d.snapshot && !d.frame && (!best->block || frame_copy) && (tl.siz == 2 || tl.siz == 1)) {
             const uint32_t row = best->block ? pitch : best->pitch;
+            const uint32_t bytes = tl.siz;
             for (int i = 0; i < rtt_count; i++) {
                 const RttImage& img = rtt_images[i];
                 if (!rtt_enabled && rtt_list[i] != list_seq) continue;
-                if (d.addr >= img.addr && d.addr < img.addr + (uint32_t)img.width * 2 * img.pot_h && row == (uint32_t)img.width * 2) {
+                if (img.siz != bytes) continue;
+                if (d.addr >= img.addr && d.addr < img.addr + (uint32_t)img.width * bytes * img.pot_h && row == (uint32_t)img.width * bytes) {
                     d.rtt = (int8_t)i;
                     break;
                 }
@@ -2435,6 +2444,9 @@ struct Interpreter::Impl {
         }
         else if (cyc == 3) {
             memcpy(r.prim, fill, 4);   // fill mode: the fill colour rides in prim for the backend
+            // An 8-bit image's pixel is the word's first byte, in red where
+            // its draws put it (RttImage), and in every channel.
+            if (cur_rtt >= 0 && rtt_images[cur_rtt].siz == 1) memset(r.prim, (int)(fill_word >> 24), 4);
         }
         if (frame_copy) note_draw(r);
         // Fill and copy modes cover the lower-right pixel too.
@@ -3341,6 +3353,7 @@ struct Interpreter::Impl {
                 }
                 case G_SETFILLCOLOR: {
                     // One RGBA5551 pixel (16-bit framebuffers).
+                    fill_word = w1;
                     uint16_t p = w1 & 0xFFFF;
                     fill[0] = (uint8_t)(((p >> 11) & 31) * 255 / 31);
                     fill[1] = (uint8_t)(((p >> 6) & 31) * 255 / 31);
@@ -3361,7 +3374,7 @@ struct Interpreter::Impl {
                     flush_rect_slices();      // a new framebuffer pair
                     inst_break = true;
                     cimg = seg(w1); cimg_width = (w0 & 0xFFF) + 1;
-                    cur_rtt = rtt_for_cimg(cimg, cimg_width);
+                    cur_rtt = rtt_for_cimg(cimg, cimg_width, (w0 >> 19) & 3);
                     if (cur_rtt >= 0) out->rtts[cur_rtt] = rtt_images[cur_rtt];
                     // Back to the screen after drawing into a copy: what was
                     // drawn there is still there.
