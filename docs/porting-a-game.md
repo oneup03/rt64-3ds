@@ -1059,7 +1059,13 @@ Old 3DS clock). It still has 3 cores and 124 MB, so it flatters a real Old 3DS.
   `recomp3ds_trace_func` (Banjo's in a build with CMake's
   `BK_GAME_PROFILE=ON`, DK64's with `DK64_GAME_PROFILE=ON`: set at
   `TRACE_ENTRY`, the caller's put back at `TRACE_RETURN`, so a sample names
-  the function executing, a self-time profile). The macros' cost, a load
+  the function executing, a self-time profile). The name is one global
+  every game thread writes; each thread puts its own back when it resumes
+  after a wait (nmr 0047), so the time of a frame's waits is not booked to
+  the function that waited (Banjo-Tooie's frame swap read 23 % of its game
+  core that way). Time the game's core is busy while only the game's idle
+  thread holds it (the runtime's and other host threads' work) is booked to
+  that thread's entry (Banjo-Tooie's func_80013678). The macros' cost, a load
   and two stores a call, is paid whether the profile runs or not, hence the
   switch (8% more code in Banjo, 255 KB in DK64). The patches want
   `trace_mode` too (DK64's and Banjo's Makefiles recompile a copy of

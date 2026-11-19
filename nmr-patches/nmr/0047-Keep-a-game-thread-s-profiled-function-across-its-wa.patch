@@ -1,0 +1,52 @@
+From 6eac18eec77afab9881a02c39175224a31be5c43 Mon Sep 17 00:00:00 2001
+From: oneup03 <oneup03@gmail.com>
+Date: Thu, 19 Nov 2026 11:28:00 -0600
+Subject: [PATCH] Keep a game thread's profiled function across its waits on
+ the 3DS
+
+rt64-3ds's game profile names the recompiled function the game's core is
+in from one global that every game thread's trace entries write. A thread
+resumed after a wait ran under whatever name the thread before it had
+entered last until it entered a function of its own, so the runtime's and
+the other threads' time during a frame's waits went to the function that
+waited (Banjo-Tooie's frame swap, func_800151BC, read as 23% of the game's
+core in Azahar, its heap tidy thread running in its waits). Each thread now
+puts back its own name when it resumes.
+---
+ ultramodern/src/threads.cpp | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/ultramodern/src/threads.cpp b/ultramodern/src/threads.cpp
+index 11405c8..7e194b0 100644
+--- a/ultramodern/src/threads.cpp
++++ b/ultramodern/src/threads.cpp
+@@ -245,11 +245,26 @@ void ultramodern::set_native_thread_priority(ThreadPriority pri) {}
+ 
+ extern "C" volatile uint32_t ultramodern_dbg_counts[8];
+ 
++#ifdef __3DS__
++// rt64-3ds's sampling profile of the game (game_profile.cpp): the recompiled
++// function running, one global that every game thread's trace entries write.
++// A thread that waits keeps its own across the wait, so a sample after the
++// switch names the function the resumed thread is in, not the last one the
++// thread before it entered.
++extern "C" const char* volatile recomp3ds_trace_func;
++#endif
++
+ void wait_for_resumed(RDRAM_ARG UltraThreadContext* thread_context) {
++#ifdef __3DS__
++    const char* const trace_func = recomp3ds_trace_func;
++#endif
+     load_stop(thread_context);
+     thread_context->running.wait();
+     ultramodern_dbg_counts[2] = ultramodern_dbg_counts[2] + 1;
+     load_start(thread_context);
++#ifdef __3DS__
++    recomp3ds_trace_func = trace_func;
++#endif
+     // If this thread's context was replaced by another thread or deleted, destroy it again from its own context.
+     // This will trigger thread cleanup instead.
+     if (TO_PTR(OSThread, ultramodern::this_thread())->context != thread_context) {
+-- 
+2.56.0
+
