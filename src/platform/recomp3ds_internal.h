@@ -222,7 +222,7 @@ namespace recomp3ds {
     void touch_pad_set_user(uint16_t first, uint16_t second);
     std::string settings_game_mode();
     void settings_set_game_mode(const std::string& mod_id);
-    bool settings_debug_capture();      // settings.ini's dbg_capture: a SELECT hold saves a frame capture
+    int settings_debug_capture();       // settings.ini's dbg_capture: a SELECT hold saves a frame capture (1) or a pair (2)
     void settings_menu_redraw();        // after something else wrote over the console
     void settings_flush();              // write settings.ini now if a change is pending (at exit)
     u32  settings_menu_keys();          // 3DS keys the open menu keeps from the game

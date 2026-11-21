@@ -94,6 +94,7 @@ struct Row {
     void (*on_change_ctx)(void* ctx, int value);
     void* ctx;
     int def;                        // its default, before settings.ini (Reset controls)
+    int min_on = 0;                 // MenuOption::min_on: past 0 (zero_text), from here
 };
 constexpr int kMaxRows = 160;
 Row g_rows[kMaxRows];
@@ -169,10 +170,12 @@ const char* const kFrameCapNames[] = { "Game", "30 fps", "60 interp." };
 int g_rom_stream = 0;
 
 // The Game page's Hold SELECT row (settings.ini's dbg_capture): what a
-// SELECT hold saves, a screenshot or a frame capture for the host tools
-// (gfx_task.bin, gfx_frame.ppm).
+// SELECT hold saves, a screenshot, a frame capture for the host tools
+// (gfx_task.bin, gfx_frame.ppm), or two in a row (gfx_task.bin and
+// gfx_task1.bin, the frames one after the other: dl_test's DL_PREV, for an
+// in-between).
 int g_debug_capture = 0;
-const char* const kSelectHoldNames[] = { "Screenshot", "Debug Capture" };
+const char* const kSelectHoldNames[] = { "Screenshot", "Debug Capture", "Capture pair" };
 recomp3ds::DebugSettings g_dbg;         // the platform's dbg_* keys (recomp3ds::debug_settings)
 
 // Stick deadzones in percent of the travel.
@@ -538,7 +541,10 @@ void load() {
         if (strncmp(key, "mod.", 4) == 0) { g_mod_values[key] = v; continue; }
         for (int i = 0; i < g_row_count; i++) {
             const Row& r = g_rows[i];
-            if (!r.no_save && strcmp(key, r.key) == 0) *r.value = v < r.lo ? r.lo : v > r.hi ? r.hi : v;
+            if (!r.no_save && strcmp(key, r.key) == 0) {
+                *r.value = v < r.lo ? r.lo : v > r.hi ? r.hi : v;
+                if (r.min_on > 0 && *r.value > 0 && *r.value < r.min_on) *r.value = r.min_on;
+            }
         }
     }
     fclose(f);
@@ -554,6 +560,11 @@ void step(int slot, int d) {
     if (slot < 0 || slot >= page_rows(g_page, idx)) return;
     Row& r = g_rows[idx[slot]];
     int v = *r.value + d * r.step;
+    // Past 0 from min_on: up from 0 jumps there, down below it back to 0.
+    if (r.min_on > 0) {
+        if (*r.value == 0 && d > 0) v = r.min_on;
+        else if (d < 0 && v < r.min_on) v = 0;
+    }
     if (r.names != nullptr) v = v < r.lo ? r.hi : v > r.hi ? r.lo : v;
     else v = v < r.lo ? r.lo : v > r.hi ? r.hi : v;
     if (v == *r.value) return;
@@ -918,7 +929,9 @@ void recomp3ds::settings_menu_init(const char* base_path, const GameDesc& desc) 
     for (size_t i = 0; i < desc.menu_option_count; i++) {
         const MenuOption& o = desc.menu_options[i];
         const int page = o.new3ds_only && !is_new_3ds ? recomp3ds::PageCount : o.page;
-        add_row({ o.key, o.label, o.lo, o.hi, o.value, o.names, false, o.suffix, o.on_change, page, o.step > 0 ? o.step : 1, o.zero_text });
+        Row r{ o.key, o.label, o.lo, o.hi, o.value, o.names, false, o.suffix, o.on_change, page, o.step > 0 ? o.step : 1, o.zero_text };
+        r.min_on = o.min_on;
+        add_row(r);
     }
     // After the game's rows: where C-Up is a camera (DK64's first person) it
     // follows the game's camera settings.
@@ -976,7 +989,7 @@ void recomp3ds::settings_menu_init(const char* base_path, const GameDesc& desc) 
     add_row({ "rom_stream", "ROM stream", 0, 2, &g_rom_stream, nullptr, false, nullptr, nullptr, recomp3ds::PageCount, 1, nullptr });
     g_log_level = is_new_3ds ? 1 : 0;
     add_row({ "log_level", "Log level", 0, 2, &g_log_level, kLogLevelNames, false, nullptr, apply_log_level, PageGame, 1, nullptr });
-    add_row({ "dbg_capture", "Hold SELECT", 0, 1, &g_debug_capture, kSelectHoldNames, false, nullptr, nullptr, PageGame, 1, nullptr });
+    add_row({ "dbg_capture", "Hold SELECT", 0, 2, &g_debug_capture, kSelectHoldNames, false, nullptr, nullptr, PageGame, 1, nullptr });
     // RenderDesc::double_eyes, settings.ini only and read at start: the
     // game's choice unless the file says otherwise.
     g_required_mods.assign(desc.required_mods, desc.required_mods + desc.required_mod_count);
@@ -1055,7 +1068,7 @@ bool recomp3ds::settings_debug_rows() { return g_debug_rows != 0; }
 bool recomp3ds::settings_perf_monitor() { return g_perf_monitor != 0; }
 bool recomp3ds::hud_on_bottom() { return g_hud_supported && g_hud_bottom != 0; }
 bool recomp3ds::settings_menu_open() { return g_open; }
-bool recomp3ds::settings_debug_capture() { return g_debug_capture != 0; }
+int recomp3ds::settings_debug_capture() { return g_debug_capture; }
 const recomp3ds::DebugSettings& recomp3ds::debug_settings() { return g_dbg; }
 
 void recomp3ds::settings_menu_toggle() {

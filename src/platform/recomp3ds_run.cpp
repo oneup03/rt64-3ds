@@ -647,7 +647,11 @@ void update_gfx_inner() {
             if (select_since == 0) select_since = now;
             else if (!fired && now - select_since > SYSCLOCK_ARM11 && (held & rosalina_keys() & ~KEY_SELECT) == 0) {
                 fired = true;
-                if (recomp3ds::settings_debug_capture()) {
+                if (recomp3ds::settings_debug_capture() == 2) {
+                    rt64_3ds::request_capture_pair();
+                    recomp3ds::screen_printf("\x1b[28;0H%-39s", "Saving a pair of frame captures...");
+                }
+                else if (recomp3ds::settings_debug_capture()) {
                     rt64_3ds::request_capture();
                     recomp3ds::screen_printf("\x1b[28;0H%-39s", "Saving a frame capture...");
                 }
@@ -1216,8 +1220,10 @@ int recomp3ds::run(const GameDesc& desc) {
         // the game's choice for this console (GameDesc::rom_new3ds /
         // rom_old3ds), unless settings.ini's rom_stream says (1 in memory, 2
         // from the SD card). Auto holds it when the heap has room for it
-        // beside RDRAM and what the rest of the port takes
-        // (GameDesc::rom_room_mb, the game's measured figure), else streams.
+        // beside RDRAM, the list reader's room when the layout below will
+        // start it (RenderDesc::read_room) and what the rest of the
+        // port takes (GameDesc::rom_room_mb, the game's measured figure),
+        // else streams.
         const int mode = recomp3ds::settings_rom_stream();
         const recomp3ds::GameDesc::RomPlace place = is_new_3ds ? desc.rom_new3ds : desc.rom_old3ds;
         char rom_path[192];
@@ -1225,7 +1231,14 @@ int recomp3ds::run(const GameDesc& desc) {
         struct stat rom_st;
         const uint64_t rom_bytes = stat(rom_path, &rom_st) == 0 ? (uint64_t)rom_st.st_size : (32u << 20);
         const uint64_t room = (uint64_t)(desc.rom_room_mb > 0 ? desc.rom_room_mb : 24) << 20;
-        const uint64_t need = rom_bytes + recomp::mem_size + room;
+        // The layout's test below (settings().read_core), before core 1 is
+        // granted.
+        const int cores_row = recomp3ds::settings_cores();
+        const bool two_cores = !is_new_3ds || cores_row != 0;
+        const bool game_on_0 = cores_row == 2 || (cores_row == 0 && desc.two_cores_game_on_core0);
+        const bool reader = two_cores && game_on_0 && desc.two_cores_read_on_game_core;
+        const uint64_t reader_room = reader ? (uint64_t)rt64_3ds::read_room_bytes(desc.render.read_room) : 0;
+        const uint64_t need = rom_bytes + recomp::mem_size + room + reader_room;
         const uint64_t heap = envGetHeapSize();
         const bool heap_short = heap < need;
         using RomPlace = recomp3ds::GameDesc::RomPlace;
@@ -1234,10 +1247,12 @@ int recomp3ds::run(const GameDesc& desc) {
         const char* why = mode != 0 ? ", settings.ini"
                         : place != RomPlace::Auto ? ", the game's choice"
                         : heap_short ? ", auto: the heap is short" : ", auto: it fits";
-        fprintf(stderr, "recomp3ds: ROM %s (rom_stream %d%s): heap %lu MB, ROM %lu + RDRAM %lu + room %lu = %lu MB\n",
+        char reader_part[48] = "";
+        if (reader_room != 0) snprintf(reader_part, sizeof(reader_part), " + list reader %lu KB", (unsigned long)(reader_room >> 10));
+        fprintf(stderr, "recomp3ds: ROM %s (rom_stream %d%s): heap %lu KB, ROM %lu MB + RDRAM %lu MB + room %lu MB%s = %lu KB\n",
                 stream ? "read from the SD card as needed" : "held in memory", mode, why,
-                (unsigned long)(heap >> 20), (unsigned long)(rom_bytes >> 20), (unsigned long)(recomp::mem_size >> 20),
-                (unsigned long)(room >> 20), (unsigned long)(need >> 20));
+                (unsigned long)(heap >> 10), (unsigned long)(rom_bytes >> 20), (unsigned long)(recomp::mem_size >> 20),
+                (unsigned long)(room >> 20), reader_part, (unsigned long)(need >> 10));
         if (!stream && heap_short)
             fprintf(stderr, "recomp3ds: the ROM held in a heap %lu MB short of the game's need: expect failed allocations\n",
                     (unsigned long)((need - heap + (1u << 20) - 1) >> 20));
@@ -1428,7 +1443,11 @@ int recomp3ds::run(const GameDesc& desc) {
                 set_rosalina_menu_shut(false);
                 g_rosalina_combo = 0;
             }
-            // Without time on core 1 everything shares core 0.
+            // Without time on core 1 everything shares core 0. With the
+            // game on core 1 the synthesizer stays on core 0: beside the
+            // game (tried for Tooie on an Old 3DS, 2026-11-21) it ran above
+            // the game's audio thread, and the audio underran in 22% of
+            // seconds against 17.5% in the same demos, the frame rate the same.
             g_helper_core = (core2 || game_on_0) && g_core1_granted ? 1 : 0;
             fprintf(stderr, "recomp3ds: core 1 time limit %lu%% (rc %08lx); %s: game on core %d, audio task on core %d, renderer on core %d, synth on core %d\n",
                     (unsigned long)limit, (unsigned long)rc, core2 ? "three cores" : "two cores",

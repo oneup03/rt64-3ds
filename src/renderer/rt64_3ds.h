@@ -146,6 +146,20 @@ struct RenderDesc {
     // rectangles sat on the screen plane. Off, such rectangles are
     // rectangles (Banjo's jiggy transition shows its image as a picture).
     bool offscreen_overlay_depth = false;
+    // With render_to_texture: the RDRAM address of an off-screen image the
+    // game draws a shadow into and darkens the frame with (0: none). A frame
+    // that clears it, draws perspective triangles into it and lays it over
+    // the frame with textured rectangles draws it in each eye's alpha
+    // instead: the clear sets the eye's alpha to 0, the triangles set it to
+    // the rectangles' primitive alpha where they pass the eye's depth test
+    // (as recorded: Banjo-Tooie's silhouette, flat on the ground, is a
+    // decal against the frame's depth), and the rectangles, a little wider,
+    // scale the eye's colour by one minus that alpha. As an image the depth
+    // test was lost (the shadow lay across a rock or a step in its way) and
+    // in 3D it sat at one depth; in the eyes it is cut where the N64 cuts
+    // it and lies where it falls. A frame that samples itself
+    // (sample_drawn_frame) keeps the image.
+    uint32_t shadow_mask_image = 0;
     // Frame interpolation: a world camera that jumps between two lists is a
     // scene cut (no in-between): a move of more than this many units that
     // is also ten times the move before it. The default suits the sibling
@@ -347,6 +361,16 @@ struct RenderDesc {
     // patches tag their transforms for RT64's interpolation (Goemon).
     bool frame_interpolation = false;
 
+    // The room for a list's deferred work when another core reads the list
+    // (Settings::read_core: recomp3ds GameDesc::two_cores_read_on_game_core);
+    // rt64_3ds_types.h has its parts.
+    // The defaults take about 8.5 MB. A game whose ROM shares an Old 3DS's
+    // heap sizes it from its lists: the log's "deferred room peaks" line
+    // (log_level 2) gives each part's most in a list, its size and what a
+    // full one lost. The platform's ROM placement counts it
+    // (read_room_bytes).
+    ReadRoom read_room;
+
     // ---- The aiming reticle, for the depth-aware crosshair.
     //
     // Textured rectangles (and with aim_texture_shapes, orthographic
@@ -378,6 +402,8 @@ struct RenderDesc {
 
 void set_render_desc(const RenderDesc& desc);
 const RenderDesc& render_desc();
+// The heap the list reader's room takes (RenderDesc::read_room).
+size_t read_room_bytes(const ReadRoom& room);
 // ScreenGeometry::make of render_desc()'s vi_width x vi_height (and display_aspect).
 ScreenGeometry screen_geometry();
 

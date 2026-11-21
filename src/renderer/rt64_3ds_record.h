@@ -223,6 +223,11 @@ struct FrameRecord {
     // gEX3DSBottomBackground: this frame's touch screen shows the picture
     // set at run time (RenderDesc::hud_bottom_background_at_run_time).
     bool bottom_background = false;
+    // gEX3DSFrameNotShown: the game never swaps this frame in.
+    bool not_shown = false;
+    // gEX3DSFog: the world draws' distance fog, in the world projection's w
+    // (0 and 0: none).
+    float fog_start = 0.0f, fog_end = 0.0f;
 
     // Exchanges two records whole (frame interpolation keeps the in-between
     // frame beside the game's).
@@ -250,6 +255,9 @@ struct FrameRecord {
         inst_cams.swap(o.inst_cams);
         std::swap(frame_sample_last, o.frame_sample_last);
         std::swap(bottom_background, o.bottom_background);
+        std::swap(not_shown, o.not_shown);
+        std::swap(fog_start, o.fog_start);
+        std::swap(fog_end, o.fog_end);
     }
 
     void clear() {
@@ -267,6 +275,8 @@ struct FrameRecord {
         has_hud_cam = false;
         frame_sample_last = -1;
         bottom_background = false;
+        not_shown = false;
+        fog_start = fog_end = 0.0f;
         inst_cams.clear();
     }
 };

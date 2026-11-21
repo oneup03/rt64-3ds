@@ -38,6 +38,7 @@ struct HidLock {
     HidLock() { LightLock_Init(&lock); }
 } g_hid;
 volatile bool g_cstick_buttons = true;
+volatile bool g_cstick_sides = true;    // input_set_cstick_sides
 volatile bool g_dpad_stick = false;       // input_set_dpad_stick
 volatile bool g_cstick_up = true;       // C-Stick up presses C-Up (settings menu)
 volatile bool g_cstick_down = true;     // C-Stick down presses C-Down (settings menu)
@@ -232,6 +233,7 @@ void recomp3ds::input_set_user_buttons(const uint16_t* n64_per_key) {
 }
 
 void recomp3ds::input_set_cstick_buttons(bool on) { g_cstick_buttons = on; }
+void recomp3ds::input_set_cstick_sides(bool on) { g_cstick_sides = on; }
 void recomp3ds::input_set_dpad_stick(bool on) { g_dpad_stick = on; }
 void recomp3ds::input_set_cstick_camera(uint16_t hold, uint16_t lead_ms, uint16_t press_ms, uint16_t period_ms) {
     g_cam_cfg.store(uint64_t(hold) | (uint64_t(lead_ms) << 16) | (uint64_t(press_ms) << 32) | (uint64_t(period_ms) << 48));
@@ -396,8 +398,12 @@ bool recomp3ds::input_get(int controller_num, uint16_t* buttons, float* x, float
             g_cam_dir = 0;
             if (cy > CSTICK_BUTTON && g_cstick_up) b |= N64_CUP;
             if (cy < -CSTICK_BUTTON && g_cstick_down) b |= N64_CDOWN;
-            if (cx < -CSTICK_BUTTON) b |= N64_CLEFT;
-            if (cx > CSTICK_BUTTON) b |= N64_CRIGHT;
+            // A game's own analog camera turns from left and right itself
+            // (input_set_cstick_sides).
+            if (g_cstick_sides) {
+                if (cx < -CSTICK_BUTTON) b |= N64_CLEFT;
+                if (cx > CSTICK_BUTTON) b |= N64_CRIGHT;
+            }
         }
     }
     b |= touch_pad_held();

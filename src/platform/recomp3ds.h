@@ -57,6 +57,10 @@ struct MenuOption {
     // Hidden on an Old 3DS, settings.ini only there: a row for the C-Stick
     // (an analog camera), which an Old 3DS has none of.
     bool new3ds_only = false;
+    // With zero_text: the smallest value past 0 ("Off", then from 3000): a
+    // step up from 0 goes there, a step down below it back to 0, and a value
+    // between from settings.ini is raised to it. 0: none.
+    int min_on = 0;
 };
 
 // A game's starting value for a menu row by its key, the library's own rows
@@ -268,6 +272,14 @@ const char* base_path();
 // Whether the C-Stick also presses the C buttons (on by default). A game
 // that reads the C-Stick as an analog camera turns it off.
 void input_set_cstick_buttons(bool on);
+// Whether the C-Stick's left and right press C-Left and C-Right (on by
+// default; the C buttons' own mapping, not GameDesc::cstick_camera_hold's):
+// a game whose patches turn its camera from the stick's left and right
+// (Banjo-Tooie's analog camera) turns them off, keeping up and down.
+void input_set_cstick_sides(bool on);
+// The C-Stick, -1..1 each way, through the C-Stick deadzone row (radial,
+// rescaled): for a game's analog camera. Any thread.
+void input_get_right_stick(float* x, float* y);
 // The D-pad as the stick (off by default): while on, a held D-pad direction
 // pushes the stick fully that way, the Circle Pad's reading ignored, and the
 // D-pad presses no buttons. For a game's digital-control scenes (DK64's

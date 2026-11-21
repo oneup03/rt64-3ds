@@ -155,7 +155,19 @@ public:
     // when first used (G_BRANCH_Z computes its depth alone); not while
     // frame interpolation records the list. `notify(arg)` is called on
     // run's thread each time run publishes triangles for drain_triangles.
-    void set_defer_triangles(bool on, bool vertices = true, void (*notify)(void*) = nullptr, void* notify_arg = nullptr);
+    // `room`: the room for a list's deferred work (RenderDesc::read_room).
+    void set_defer_triangles(bool on, bool vertices = true, void (*notify)(void*) = nullptr, void* notify_arg = nullptr,
+                             const ReadRoom& room = ReadRoom{});
+    // The heap that room takes.
+    static size_t defer_room_bytes(const ReadRoom& room);
+    // The most of each part of the room a list has used since the start,
+    // each part's size, and the loads and triangles lost to a full one.
+    struct DeferUse {
+        uint32_t verts = 0, tris = 0, runs = 0, ctxs = 0, shades = 0, out = 0;
+        uint32_t cap_verts = 0, cap_tris = 0, cap_runs = 0, cap_ctxs = 0, cap_shades = 0, cap_out = 0;
+        uint32_t lost = 0;
+    };
+    bool defer_use(DeferUse& u) const;     // false: deferral off
     // On another thread while run is running (the one that then calls
     // finish_triangles): the output of the triangles run has published so
     // far, so little is left once it returns.

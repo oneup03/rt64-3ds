@@ -15,6 +15,22 @@ enum class Gbi : uint8_t { F3DEX2, F3DEX };
 // G_IM_FMT_ format and G_IM_SIZ_ size (RenderDesc::aim_texture_shapes).
 struct TexShape { uint16_t width, height; uint8_t fmt, siz; };
 
+// The room for a list's deferred work when another core reads the list
+// (RenderDesc::read_room): the most of each part one list may use, made
+// once (the reader writes on while the gfx thread reads it, so nothing may
+// move). A full part loses: vertices loaded (a load not loaded), triangles
+// and their runs (dropped), vertices output (dropped as a full vertex
+// buffer drops them); full transforms or lights only move a load's
+// transform into the read. These defaults take about 8.5 MB.
+struct ReadRoom {
+    uint32_t verts = 65536;         // vertices loaded, 48 bytes each
+    uint32_t tris = 32768;          // triangles, 12
+    uint32_t out = 65536;           // vertices output, 28
+    uint32_t runs = 16384;          // runs of triangles under one draw and state, 40
+    uint32_t transforms = 16384;    // the loads' transforms, 88
+    uint32_t lights = 4096;         // their lighting, 244
+};
+
 // The RDRAM model's size (librecomp/addresses.hpp, RECOMP_MEM_SIZE_MB: 16 MB
 // by default on the 3DS; a game with mods baked in above the 16 MB mark sets
 // more, Dinosaur Planet 64): every RDRAM address the renderer takes from a

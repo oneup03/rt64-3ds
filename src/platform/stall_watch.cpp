@@ -8,10 +8,11 @@
 // just ends. This thread, above them, notices the main thread's silence
 // and says which game thread has been running, and for how long.
 // It also puts a red line on the touch screen, for a photo when the log
-// can't say more, while one of these lasts: the main thread stopped or no
-// frame drawn for 3 s (15 s while the game has the video blanked: DK64 draws
-// nothing through its loads, 4-7 s on an Old 3DS, which lit the row at every
-// load), the log's card write not returning for 15 s (a stuck
+// can't say more, while one of these lasts: the main thread stopped for 3 s,
+// no frame drawn for 5 s (Tooie's longest load in its demos with the video
+// shown is 3.1 s on an Old 3DS, which lit the row every cycle at 3 s) or 15 s
+// while the game has the video blanked (DK64 draws nothing through its
+// loads, 4-7 s on an Old 3DS, which lit the row at every load), the log's card write not returning for 15 s (a stuck
 // card stops the log, and a game reading its ROM from the card, without a
 // word; a slow card takes over 3 s for some writes once the log has grown a
 // few MB, and the game runs on meanwhile). When the
@@ -220,7 +221,7 @@ void watch(void*) {
             for (int i = 0; i < 8; i++) prev[i] = cur[i];
             prev_t = now;
         }
-        if (beat != 0) alert(!quiet && beat == last ? now - since : 0, now - frames_since, blanked ? 15ull : 3ull, recomp3ds::log_write_stuck_ms(), busy0, busy1, busy2, rates);
+        if (beat != 0) alert(!quiet && beat == last ? now - since : 0, now - frames_since, blanked ? 15ull : 5ull, recomp3ds::log_write_stuck_ms(), busy0, busy1, busy2, rates);
         // Not before the main thread's loop has begun (the runtime's start,
         // the renderer's, run on it first).
         if (beat == 0) {

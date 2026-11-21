@@ -114,9 +114,10 @@ enum : uint32_t {
     EX_SETTEXCOORDWRAPPOINT = 0x32, EX_SETRECTASPECT = 0x33,
 };
 constexpr uint32_t kHookMagic = 0x525464;
-// A game's touch-screen span markers (include/rt64_3ds_gbi.h): G_SPNOOP with
-// this in its 24 bits, w1's top nibble 1 (bottom, with dx and dy as two
-// signed 12-bit fields) or 2 (top).
+// A game's markers (include/rt64_3ds_gbi.h): G_SPNOOP with this in its 24
+// bits; w1's top nibble 1 (the touch screen, with dx and dy as two signed
+// 12-bit fields), 2 (the top screen), 3 (the touch screen's background) or
+// 4 (a frame the game never shows).
 constexpr uint32_t kScreenMagic = 0x523344;
 
 struct Tile {
@@ -668,7 +669,15 @@ struct Interpreter::Defer {
     // run writes on, so nothing may move. Full: a load is transformed in
     // the read (no context or lighting left) or not loaded (no entries
     // left), a triangle is dropped (as a full vertex buffer drops it).
-    static constexpr uint32_t kVerts = 65536, kTris = 32768, kRuns = 16384, kCtxs = 16384, kShades = 4096, kOut = 65536;
+    // Its parts' sizes: RenderDesc::read_room (rt64_3ds_types.h ReadRoom),
+    // each at least 64.
+    static uint32_t part(uint32_t n) { return n < 64 ? 64 : n; }
+    static size_t room_bytes(const ReadRoom& r) {
+        return (sizeof(LoadedVertex) + sizeof(Raw)) * part(r.verts) + sizeof(VtxCtx) * part(r.transforms) +
+               sizeof(VtxShade) * part(r.lights) + sizeof(Run) * part(r.runs) + sizeof(Tri) * part(r.tris) +
+               sizeof(Vtx3ds) * part(r.out);
+    }
+    const uint32_t cap_verts, cap_tris, cap_runs, cap_ctxs, cap_shades, cap_out;
     std::vector<LoadedVertex> verts;
     std::vector<Raw> raw;
     std::vector<VtxCtx> ctxs;
@@ -677,9 +686,16 @@ struct Interpreter::Defer {
     std::vector<Tri> tris;
     std::vector<Vtx3ds> out_store;
     VtxArray out;                   // drain's output, copied after the frame's own vertices by finish
-    Defer() : verts(kVerts), raw(kVerts), ctxs(kCtxs), shades(kShades), runs(kRuns), tris(kTris), out_store(kOut) {
-        out.set_storage(out_store.data(), kOut);
+    explicit Defer(const ReadRoom& r)
+        : cap_verts(part(r.verts)), cap_tris(part(r.tris)), cap_runs(part(r.runs)), cap_ctxs(part(r.transforms)),
+          cap_shades(part(r.lights)), cap_out(part(r.out)),
+          verts(cap_verts), raw(cap_verts), ctxs(cap_ctxs), shades(cap_shades), runs(cap_runs), tris(cap_tris), out_store(cap_out) {
+        out.set_storage(out_store.data(), cap_out);
     }
+    // The most of each a list has used (finish's, after run), and what a
+    // full room lost (run's: loads not loaded, triangles dropped).
+    uint32_t peak_verts = 0, peak_tris = 0, peak_runs = 0, peak_ctxs = 0, peak_shades = 0, peak_out = 0;
+    uint32_t lost = 0;
     // run's counts (the reader's).
     uint32_t used = 0, nctxs = 0, nshades = 0, nruns = 0, ntris = 0, last_pub = 0;
     // What run has published for drain: the runs and triangles written
@@ -708,9 +724,10 @@ struct Interpreter::Defer {
         if (notify != nullptr) notify(notify_arg);
     }
     // A fresh entry, done (the caller writes verts[e]). Full: the last one
-    // again (65536 vertices a list: never seen).
+    // again.
     uint32_t add_done() {
-        const uint32_t e = used < kVerts ? used++ : kVerts - 1;
+        if (used >= cap_verts) lost++;
+        const uint32_t e = used < cap_verts ? used++ : cap_verts - 1;
         raw[e].ctx = kDone;
         return e;
     }
@@ -718,7 +735,7 @@ struct Interpreter::Defer {
     // (~0u: full).
     uint32_t shade_index(const VtxShade& s) {
         if (nshades > 0 && memcmp(&shades[nshades - 1], &s, sizeof(s)) == 0) return nshades - 1;
-        if (nshades >= kShades) return ~0u;
+        if (nshades >= cap_shades) return ~0u;
         shades[nshades] = s;
         return nshades++;
     }
@@ -791,6 +808,8 @@ struct Interpreter::Defer {
     void finish(FrameRecord& f, InterpreterStats& st) {
         drain();
         const uint32_t n = out.size();
+        peak_verts = std::max(peak_verts, used); peak_tris = std::max(peak_tris, ntris); peak_runs = std::max(peak_runs, nruns);
+        peak_ctxs = std::max(peak_ctxs, nctxs); peak_shades = std::max(peak_shades, nshades); peak_out = std::max(peak_out, n);
         const uint32_t base = f.verts.size();
         Vtx3ds* dst = n != 0 ? f.verts.append(n) : nullptr;
         if (dst != nullptr) memcpy(dst, out.data(), n * sizeof(Vtx3ds));
@@ -1468,6 +1487,26 @@ struct Interpreter::Impl {
         v = (float)img.pot_h - (y0 + v);
     }
 
+    // The RDP wraps a tile's coordinates at its mask (2^masks texels) inside
+    // the block it loaded; a render texture holds the whole image, so a
+    // triangle whose coordinates lie whole periods off the block is moved
+    // back by them, the same for its three vertices (Banjo-Tooie's puzzle:
+    // each piece's vertices run 0..32 against a tile placed where the piece
+    // is in the picture, which the mask wraps back onto the piece's block;
+    // unwrapped, every piece showed the first). Not for a clamped or
+    // mirrored axis. Half a texel of slack keeps an edge on 0 where it is.
+    static void rtt_wrap(const TexDesc& d, const float u[3], const float v[3], float& du, float& dv) {
+        du = dv = 0.0f;
+        if (d.masks != 0 && (d.cms & 3) == 0) {
+            const float p = (float)(1u << d.masks), lo = std::min(u[0], std::min(u[1], u[2]));
+            du = -p * floorf((lo + 0.5f) / p);
+        }
+        if (d.maskt != 0 && (d.cmt & 3) == 0) {
+            const float p = (float)(1u << d.maskt), lo = std::min(v[0], std::min(v[1], v[2]));
+            dv = -p * floorf((lo + 0.5f) / p);
+        }
+    }
+
     bool is_vi_framebuffer(uint32_t a) const {
         for (uint32_t fb : vi_fbs) if (fb != 0 && a >= fb && a < fb + (uint32_t)(screen_w * screen_h * 2)) return true;
         for (uint32_t o : vi_origins) if (o != 0 && a + kOriginSlack >= o && a < o + (uint32_t)(screen_w * screen_h * 2)) return true;
@@ -1783,8 +1822,8 @@ struct Interpreter::Impl {
         LoadedVertex* dlog = nullptr;
         if (defer_active && hi > lo) {
             Interpreter::Defer& D = *dfr;
-            if (D.used + (uint32_t)(hi - lo) > Interpreter::Defer::kVerts) return;   // full: not loaded
-            bool raw_load = D.vertices && (ip == nullptr || !ip->recording) && vprev == nullptr && D.nctxs < Interpreter::Defer::kCtxs;
+            if (D.used + (uint32_t)(hi - lo) > D.cap_verts) { D.lost++; return; }   // full: not loaded
+            bool raw_load = D.vertices && (ip == nullptr || !ip->recording) && vprev == nullptr && D.nctxs < D.cap_ctxs;
             if (raw_load && lit) {
                 x.shade = D.shade_index(sh);
                 raw_load = x.shade != ~0u;
@@ -1835,19 +1874,40 @@ struct Interpreter::Impl {
         }
     }
 
+    // A slot for a new load of `words` 64-bit words at TMEM `tmem`. The
+    // loads it overwrites whole are gone (never found again); of the rest,
+    // the slot is a free one, else the oldest load's. TMEM keeps what no
+    // later load overwrote however many loads came since: Banjo-Tooie's
+    // area names load a 32x32 gold gradient at TMEM 256 once, then a glyph
+    // at a time at TMEM 0; a ring of the last sixteen loads lost the
+    // gradient after fifteen glyphs, and the name's first letters came out
+    // white. Sets seq; the caller fills in the rest.
+    TmemLoad& new_load(uint32_t tmem, uint32_t words) {
+        int pick = -1;
+        for (int i = 0; i < 16; i++) {
+            TmemLoad& L = loads[i];
+            if (L.valid && L.tmem >= tmem && L.tmem + L.words <= tmem + words) L.valid = false;
+            if (!L.valid) { if (pick < 0) pick = i; }
+        }
+        if (pick < 0) {
+            pick = 0;
+            for (int i = 1; i < 16; i++) if (loads[i].seq < loads[pick].seq) pick = i;
+        }
+        TmemLoad& L = loads[pick];
+        L.seq = ++load_count;
+        return L;
+    }
+
     // ---- texture description from a tile
     void describe_tile(int t, TexDesc& d) {
         const Tile& tl = tiles[t & 7];
         d.valid = false;
-        // Find the load whose TMEM range holds this tile.
-        // The most recent load covering the tile's TMEM address wins: the
-        // loads of this list sit in the ring in order, newest at
-        // load_count - 1, so the first one found looking back is it.
+        // Find the load whose TMEM range holds this tile: the most recent
+        // one covering the tile's TMEM address (new_load's slots hold
+        // every load not yet overwritten whole, in no order).
         const TmemLoad* best = nullptr;
-        const int oldest = load_count > 16 ? load_count - 16 : 0;
-        for (int k = load_count - 1; k >= oldest; k--) {
-            const TmemLoad& L = loads[k & 15];
-            if (L.valid && tl.tmem >= L.tmem && tl.tmem < L.tmem + L.words) { best = &L; break; }
+        for (const TmemLoad& L : loads) {
+            if (L.valid && tl.tmem >= L.tmem && tl.tmem < L.tmem + L.words && (best == nullptr || L.seq > best->seq)) best = &L;
         }
         last_best = best != nullptr ? (int)(best - loads) : -1;
         if (best == nullptr) {
@@ -2168,13 +2228,19 @@ struct Interpreter::Impl {
             const Interpreter::Interp::TriState& s = ip->tri_states.back();
             ip->tris.push_back({ { slot_src[i0], slot_src[i1], slot_src[i2] }, (uint32_t)ip->tri_states.size() - 1 });
             if (!plain) {
+                float wrap_u = 0.0f, wrap_v = 0.0f;
+                if (!img && !r->tex[0].snapshot && !r->tex[0].frame && r->tex[0].rtt >= 0) {
+                    const float tu[3] = { a.u * s.ss - s.uls, b.u * s.ss - s.uls, c.u * s.ss - s.uls };
+                    const float tv[3] = { a.v * s.st - s.ult, b.v * s.st - s.ult, c.v * s.st - s.ult };
+                    rtt_wrap(r->tex[0], tu, tv, wrap_u, wrap_v);
+                }
                 for (int k = 0; k < 3; k++) {
                     const auto& v = k == 0 ? a : (k == 1 ? b : c);
                     float u = v.u * s.ss - s.uls, w = v.v * s.st - s.ult;
                     if (img) { u += img_du; w += img_dv; }
                     else if (r->tex[0].snapshot) snapshot_uv(r->tex[0], u, w, u, w, proj_stretch());
                     else if (r->tex[0].frame) frame_uv(r->tex[0], u, w, u, w, proj_stretch() && cur_rtt < 0);
-                    else if (r->tex[0].rtt >= 0) rtt_uv(r->tex[0], u, w);
+                    else if (r->tex[0].rtt >= 0) { u += wrap_u; w += wrap_v; rtt_uv(r->tex[0], u, w); }
                     ip->tri_uv.push_back(u); ip->tri_uv.push_back(w);
                 }
             }
@@ -2188,13 +2254,19 @@ struct Interpreter::Impl {
         const float uls = (float)(tl.uls >> 2) + tile_du[0], ult = (float)(tl.ult >> 2) + tile_dv[0];
         const float ss = tri_shift_scale(tl.shifts), st = tri_shift_scale(tl.shiftt);
         const bool snap = r->tex[0].snapshot;
+        float wrap_u = 0.0f, wrap_v = 0.0f;
+        if (!img && !snap && !r->tex[0].frame && r->tex[0].rtt >= 0) {
+            const float tu[3] = { a.u * ss - uls, b.u * ss - uls, c.u * ss - uls };
+            const float tv[3] = { a.v * st - ult, b.v * st - ult, c.v * st - ult };
+            rtt_wrap(r->tex[0], tu, tv, wrap_u, wrap_v);
+        }
         output_tri(TriSink{ &out->verts, &r->count, &stats->tris, &stats->clipped, &stats->tris_lost_vbo, screen_w, screen_h, no_near_clip },
                    a, b, c, cull_bits(), ss, st, uls, ult,
                    (othermode_l & G_ZS_PRIM) != 0 ? prim_z_tri() : -1.0f, [&](float& u, float& v) {
             if (img) { u += img_du; v += img_dv; }
             else if (snap) snapshot_uv(r->tex[0], u, v, u, v, proj_stretch());
             else if (r->tex[0].frame) frame_uv(r->tex[0], u, v, u, v, proj_stretch() && cur_rtt < 0);
-            else if (r->tex[0].rtt >= 0) rtt_uv(r->tex[0], u, v);
+            else if (r->tex[0].rtt >= 0) { u += wrap_u; v += wrap_v; rtt_uv(r->tex[0], u, v); }
         });
     }
 
@@ -2202,10 +2274,10 @@ struct Interpreter::Impl {
     // state it comes under (a new run where either changed).
     void defer_tri(int i0, int i1, int i2) {
         Interpreter::Defer& D = *dfr;
-        if (D.ntris >= Interpreter::Defer::kTris) return;   // full: dropped
+        if (D.ntris >= D.cap_tris) { D.lost++; return; }   // full: dropped
         const uint32_t draw = (uint32_t)defer_open;
         if (draw != defer_key_draw || state_seq != defer_key_state) {
-            if (D.nruns >= Interpreter::Defer::kRuns) return;
+            if (D.nruns >= D.cap_runs) { D.lost++; return; }
             defer_key_draw = draw;
             defer_key_state = state_seq;
             const Tile& tl = tiles[texture.tile & 7];
@@ -2490,6 +2562,24 @@ struct Interpreter::Impl {
                     if (u_over) u_clamp += map.du;
                     stats->image_rects++;
                 }
+            }
+        }
+        // A rectangle laying an off-screen image back over the frame ends
+        // where the image's row does. Past it the N64 reads the next row's
+        // first texels; here that is texture the image never drew into,
+        // which came out dark. Banjo-Tooie lays its shadow image over the
+        // frame in rectangles 288 texels wide around the shadow, which run
+        // past the frame's right edge (304) when the shadow is right of
+        // centre: the N64's scissor cut that part off, the wide screen
+        // showed it, as a dark stripe at the 4:3 frame's edge.
+        if (textured && r.tex[0].rtt >= 0 && !r.image_rect && !flip && u1 > u0) {
+            const RttImage& img = rtt_images[r.tex[0].rtt];
+            const uint32_t texel = (r.tex[0].addr - img.addr) / img.siz;
+            const float row_end = (float)img.width - (float)(texel % img.width);     // u where the row ends
+            if (u1 > row_end) {
+                const float keep = u0 >= row_end ? 0.0f : (row_end - u0) / (u1 - u0);
+                lrx = ulx + (lrx - ulx) * keep;
+                u1 = u0 + (u1 - u0) * keep;
             }
         }
         Vtx3ds q[4];
@@ -3029,6 +3119,9 @@ struct Interpreter::Impl {
                         }
                         else if (hop == 4) next = seg(w1 & 0x0FFFFFFF);
                     }
+                    else if ((w0 & 0xFFFFFF) == kScreenMagic && (w1 >> 28) == 4) out->not_shown = true;
+                    else if ((w0 & 0xFFFFFF) == kScreenMagic && (w1 >> 28) == 5) out->fog_start = (float)(w1 & 0x0FFFFFFF);
+                    else if ((w0 & 0xFFFFFF) == kScreenMagic && (w1 >> 28) == 6) out->fog_end = (float)(w1 & 0x0FFFFFFF);
                     else if ((w0 & 0xFFFFFF) == kScreenMagic && bottom_allowed) {
                         const uint32_t sop = w1 >> 28;
                         const bool bottom = sop == 1;
@@ -3292,7 +3385,7 @@ struct Interpreter::Impl {
                     uint32_t texels = lrs + 1;
                     uint32_t bytes = (texels << bpp_shift) >> 1;
                     uint32_t row_bytes = ((uint32_t)timg.width << bpp_shift) >> 1;
-                    TmemLoad& L = loads[load_count++ & 15];
+                    TmemLoad& L = new_load(tl.tmem, (bytes + 7) / 8);
                     L.valid = true;
                     L.tmem = tl.tmem;
                     L.words = (bytes + 7) / 8;
@@ -3300,7 +3393,6 @@ struct Interpreter::Impl {
                     L.pitch = row_bytes;
                     L.siz = timg.siz;
                     L.block = true;
-                    L.seq = load_count;
                     L.nibble = 0;
                     L.dxt = (uint16_t)(w1 & 0xFFF);
                     L.img_width = 0;
@@ -3315,7 +3407,7 @@ struct Interpreter::Impl {
                     uint32_t row_bytes = ((uint32_t)timg.width << bpp_shift) >> 1;
                     uint32_t rows = ((lrt >> 2) - (ult >> 2)) + 1;
                     uint32_t line_words = tl.line ? tl.line : ((((((lrs >> 2) - (uls >> 2)) + 1) << bpp_shift) >> 1) + 7) / 8;
-                    TmemLoad& L = loads[load_count++ & 15];
+                    TmemLoad& L = new_load(tl.tmem, rows * line_words);
                     L.valid = true;
                     L.tmem = tl.tmem;
                     L.words = rows * line_words;
@@ -3324,7 +3416,6 @@ struct Interpreter::Impl {
                     L.siz = timg.siz;
                     L.block = false;
                     L.dxt = 0;
-                    L.seq = load_count;
                     L.nibble = (timg.siz == 0) ? ((uls >> 2) & 1) : 0;
                     L.img_addr = timg.addr;
                     L.img_width = timg.width;
@@ -3732,6 +3823,8 @@ bool Interpreter::build_inbetween(const FrameRecord& real, FrameRecord& o, uint3
     o.inst_cams = real.inst_cams;
     o.frame_sample_last = real.frame_sample_last;
     o.bottom_background = real.bottom_background;
+    o.not_shown = false;                // an in-between is shown
+    o.fog_start = real.fog_start; o.fog_end = real.fog_end;
     o.verts.clear();
     // Each load's matrix in the in-between frame: the game frame's where
     // neither its transform nor its projection is interpolated.
@@ -4063,10 +4156,19 @@ void Interpreter::set_render_to_texture(bool on) { impl_->rtt_enabled = on; }
 void Interpreter::set_sample_drawn_frame(bool on) { impl_->frame_copy = on; }
 void Interpreter::set_primary_world_instance(bool on) { impl_->inst_track = on; }
 void Interpreter::set_unify_world_depth(bool on) { impl_->unify_depth = on; impl_->update_depth_terms(); }
-void Interpreter::set_defer_triangles(bool on, bool vertices, void (*notify)(void*), void* notify_arg) {
-    if (on && dfr_ == nullptr) dfr_ = new Defer();
+void Interpreter::set_defer_triangles(bool on, bool vertices, void (*notify)(void*), void* notify_arg, const ReadRoom& room) {
+    if (on && dfr_ == nullptr) dfr_ = new Defer(room);
     else if (!on && dfr_ != nullptr) { delete dfr_; dfr_ = nullptr; impl_->dfr = nullptr; }
     if (dfr_ != nullptr) { dfr_->vertices = vertices; dfr_->notify = notify; dfr_->notify_arg = notify_arg; }
+}
+size_t Interpreter::defer_room_bytes(const ReadRoom& room) { return Defer::room_bytes(room); }
+bool Interpreter::defer_use(DeferUse& u) const {
+    if (dfr_ == nullptr) return false;
+    const Defer& D = *dfr_;
+    u.verts = D.peak_verts; u.tris = D.peak_tris; u.runs = D.peak_runs; u.ctxs = D.peak_ctxs; u.shades = D.peak_shades; u.out = D.peak_out;
+    u.cap_verts = D.cap_verts; u.cap_tris = D.cap_tris; u.cap_runs = D.cap_runs; u.cap_ctxs = D.cap_ctxs; u.cap_shades = D.cap_shades;
+    u.cap_out = D.cap_out; u.lost = D.lost;
+    return true;
 }
 void Interpreter::drain_triangles() {
     if (dfr_ != nullptr) dfr_->drain();

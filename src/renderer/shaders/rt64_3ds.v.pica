@@ -9,19 +9,25 @@
 ; the left eye's commands again. `uvscale` turns texel coordinates into
 ; normalized ones for the PICA texture actually bound (power-of-two padded).
 ; `uv1` maps them to the second texture's normalized coordinates:
-; itc * uv1.xy + uv1.zw.
+; itc * uv1.xy + uv1.zw. `fog` = (start, 1 / (end - start)): texcoord2 is
+; (f, 0) with f = clamp((w - start) / (end - start)), the fade's amount at
+; the vertex's view distance w, which the procedural texture unit turns into
+; TEXTURE3's alpha for the combiner's last stage (gEX3DSFog); units 0 and 1
+; stay the game's.
 
 .fvec xform[4]
 .fvec stereo
 .fvec eye
 .fvec uvscale
 .fvec uv1
+.fvec fog
 
 .constf consts(0.00392156862745, 0.0, 1.0, 0.0)
 
 .out opos position
 .out otc0 texcoord0
 .out otc1 texcoord1
+.out otc2 texcoord2
 .out oclr color
 
 .alias ipos v0   ; float4 (x, y, z, w)
@@ -47,6 +53,13 @@
 	add r3.xy, uv1.zw, r3.xy
 	mov r3.zw, consts.yyyy
 	mov otc1, r3
+	; the fade's amount
+	add r4.x, -fog.x, ipos.w
+	mul r4.x, fog.y, r4.x
+	max r4.x, consts.y, r4.x
+	min r4.x, consts.z, r4.x
+	mov r4.yzw, consts.yyy
+	mov otc2, r4
 	mul oclr, consts.xxxx, iclr
 	end
 .end

@@ -293,8 +293,29 @@ void write_job(CaptureJob* job) {
     }
 }
 
+// A written capture's 16 MB copy of RDRAM, kept for the next capture rather
+// than freed: freed, the heap lent it out in pieces, and a capture later in
+// the session found no 16 MB in one piece and had to write from RDRAM with
+// the game paused (Banjo-Tooie's fourth capture, debug5). Only a session
+// that captures holds it.
+uint8_t* g_spare = nullptr;
+
+// The kept copy, or a new one (null when the heap has no 16 MB in one piece).
+uint8_t* take_copy() {
+    LightLock_Lock(&g_lock);
+    uint8_t* copy = g_spare;
+    g_spare = nullptr;
+    LightLock_Unlock(&g_lock);
+    return copy != nullptr ? copy : (uint8_t*)malloc(16u * 1024 * 1024);
+}
+
 void free_job(CaptureJob* job) {
-    free(job->rdram);
+    if (job->rdram != nullptr) {
+        LightLock_Lock(&g_lock);
+        if (g_spare == nullptr) { g_spare = job->rdram; job->rdram = nullptr; }
+        LightLock_Unlock(&g_lock);
+        free(job->rdram);
+    }
     free(job->frame);
     delete job;
 }
@@ -822,8 +843,8 @@ public:
                 add("late", inb_late_); add("budget", inb_budget_); add("snapshot", inb_snapshot_); add("rtt", inb_rtt_);
                 add("offscreen", inb_offscreen_); add("blanked", inb_blank_); add("depth", inb_depth_); add("after60", inb_after60_); add("rebase", inb_rebase_);
                 add("after-unsafe", inb_after_unsafe_); add("cut", inb_cut_); add("untagged", inb_nothing_); add("diverged", inb_diverged_);
-                add("resize", inb_resize_);
-                inb_snapshot_ = inb_rtt_ = inb_offscreen_ = inb_blank_ = inb_depth_ = inb_after60_ = inb_after_unsafe_ = inb_resize_ = inb_rebase_ = 0;
+                add("resize", inb_resize_); add("not-shown", inb_hidden_);
+                inb_snapshot_ = inb_rtt_ = inb_offscreen_ = inb_blank_ = inb_depth_ = inb_after60_ = inb_after_unsafe_ = inb_resize_ = inb_rebase_ = inb_hidden_ = 0;
             }
             {
                 const float ms = 1000.0f / (float)SYSCLOCK_ARM11;
@@ -898,6 +919,15 @@ public:
                         (unsigned)(linearSpaceFree() / 1024), is.unknown, is.ex_unknown, g_stats.combiner_fallbacks, frame_.color_image, frame_.color_width, snapshots_,
                         is.branch_z_taken, is.branch_z_taken + is.branch_z_not, is.cull_dl_culled, is.cull_dl,
                         is.verts_lost_load, is.tris_lost_index, is.tris_lost_vbo);
+                {
+                    // The list reader's room (RenderDesc::read_room):
+                    // each part's most in a list so far, of its size.
+                    rt64_3ds::Interpreter::DeferUse du;
+                    if (interp_.defer_use(du))
+                        fprintf(stderr, "rt64-3ds:   deferred room peaks: verts %u/%u tris %u/%u runs %u/%u transforms %u/%u lights %u/%u out %u/%u, lost %u\n",
+                                du.verts, du.cap_verts, du.tris, du.cap_tris, du.runs, du.cap_runs, du.ctxs, du.cap_ctxs,
+                                du.shades, du.cap_shades, du.out, du.cap_out, du.lost);
+                }
                 {
                     // GPU time per frame drawn and per eye (C3D_GetDrawingTime),
                     // game frames and in-betweens apart; on the console these
@@ -974,14 +1004,15 @@ public:
                         covering_hud_ = hudcam_world_frames_ = hudcam_frames_ = 0;
                     }
                     fprintf(stderr, "rt64-3ds:   stereo %s: slider %.2f sep %d (%.3f) conv %.1f (manual %.1f%s) near %.1f hud %d%s aim %.1f, replay per frame left %.1f right %.1f ms "
-                            "(the right eye from the left's commands in %u of %u frames, %u of them with their off-screen images first)\n",
+                            "(the right eye from the left's commands in %u of %u frames, %u of them with their off-screen images first; %u with a shadow mask)\n",
                             s3d_on_ ? "on" : "off", slider_, st.sep_slider, (float)st.sep_slider * 0.002f * slider_ * st.slider_gain,
                             applied_conv_, (float)st.convergence_hundredths * 0.2f, st.auto_convergence ? ", auto" : "", near_z_, st.hud_depth,
                             rt64_3ds::first_person_scene() ? " first-person" : "", aim_z_,
                             (float)acc_left_ * 1000.0f / SYSCLOCK_ARM11 / fw, (float)acc_right_ * 1000.0f / SYSCLOCK_ARM11 / fw,
-                            eye_replays_, eye_frames_, hoisted_frames_);
+                            eye_replays_, eye_frames_, hoisted_frames_, mask_frames_);
                     acc_left_ = acc_right_ = 0;
                     hoisted_frames_ = 0;
+                    mask_frames_ = 0;
                     eye_replays_ = eye_frames_ = 0;
                 }
                 if (rt64_3ds::render_desc().sample_drawn_frame) {
@@ -1037,6 +1068,12 @@ public:
                 }
                 fprintf(stderr, "rt64-3ds:   %d tri draws %d rect draws (%d textured, %d not, %u unresolved so far), x %.0f..%.0f y %.0f..%.0f z %.2f..%.2f, %d verts behind\n",
                         tris, rects, textured, untextured, is.tex_unresolved, minx, maxx, miny, maxy, minz, maxz, behind);
+                if (fog_frames_ != 0) {
+                    // gEX3DSFog since the last report.
+                    fprintf(stderr, "rt64-3ds:   fog in %u frames, %u draws faded into the sky, %.0f to %.0f\n", fog_frames_, fog_draws_,
+                            fog_u_[0], fog_u_[0] + (fog_u_[1] > 0.0f ? 1.0f / fog_u_[1] : 0.0f));
+                    fog_frames_ = fog_draws_ = 0;
+                }
                 if (!frame_.draws.empty()) {
                     const rt64_3ds::DrawRecord& d = frame_.draws[frame_.draws.size() / 2];
                     prof_[0] = prof_[1] = prof_[2] = prof_[3] = prof_[4] = 0;
@@ -1219,16 +1256,18 @@ public:
             defer_tris_ = true;
             defer_verts_ = true;
             LightEvent_Init(&read_progress_, RESET_ONESHOT);
-            interp_.set_defer_triangles(defer_tris_, defer_verts_, &read_progress, this);
+            interp_.set_defer_triangles(defer_tris_, defer_verts_, &read_progress, this, rt64_3ds::render_desc().read_room);
             // New textures: copied in the read, decoded here after it
             // (TextureCache::set_defer_decode).
             defer_decode_ = true;
             textures_.set_defer_decode(defer_decode_);
         }
-        fprintf(stderr, "rt64-3ds: list reader %s (priority 0x%lx, core %d), triangles' output %s, vertex transforms %s, texture decoding %s\n",
+        fprintf(stderr, "rt64-3ds: list reader %s (priority 0x%lx, core %d), triangles' output %s, vertex transforms %s, texture decoding %s; "
+                        "deferred room %u KB\n",
                 reader_ != nullptr ? "up" : "FAILED: lists read on this thread", (unsigned long)prio, core,
                 defer_tris_ ? "on the gfx thread" : "in the read", defer_tris_ && defer_verts_ ? "on the gfx thread" : "in the read",
-                defer_decode_ ? "on the gfx thread" : "in the read");
+                defer_decode_ ? "on the gfx thread" : "in the read",
+                defer_tris_ ? (unsigned)(rt64_3ds::Interpreter::defer_room_bytes(rt64_3ds::render_desc().read_room) >> 10) : 0u);
     }
     // The reader published triangles (Interpreter::set_defer_triangles).
     static void read_progress(void* arg) { LightEvent_Signal(&static_cast<C3dRenderContext*>(arg)->read_progress_); }
@@ -1356,6 +1395,7 @@ private:
         u_eye_ = shaderInstanceGetUniformLocation(prog_.vertexShader, "eye");
         u_uvscale_ = shaderInstanceGetUniformLocation(prog_.vertexShader, "uvscale");
         u_uv1_ = shaderInstanceGetUniformLocation(prog_.vertexShader, "uv1");
+        u_fog_ = shaderInstanceGetUniformLocation(prog_.vertexShader, "fog");
 
         C3D_AttrInfo* ai = C3D_GetAttrInfo();
         AttrInfo_Init(ai);
@@ -1387,6 +1427,26 @@ private:
             memset(white_.data, 0xFF, 8 * 8 * 2);
             flush_dcache(white_.data, 8 * 8 * 2);
             C3D_TexSetFilter(&white_, GPU_NEAREST, GPU_NEAREST);
+        }
+        // gEX3DSFog's fade: the procedural texture unit on texcoord2 (the
+        // shader's f), its value u through an identity map into a white
+        // colour table whose alpha runs 0..255 (TEXTURE3's alpha = f). The
+        // table's width is an 8-bit register field: 256 wrapped to 0 and
+        // every lookup read the first entry, so the fade was never seen.
+        {
+            float ident[129];
+            for (int i = 0; i <= 128; i++) ident[i] = (float)i / 128.0f;
+            ProcTexLut_FromArray(&fog_map_, ident);
+            constexpr int kRamp = 128;
+            u32 ramp[kRamp];
+            for (int i = 0; i < kRamp; i++) ramp[i] = ((u32)((i * 255 + (kRamp - 1) / 2) / (kRamp - 1)) << 24) | 0x00FFFFFFu;
+            ProcTexColorLut_Write(&fog_colors_, ramp, 0, kRamp);
+            C3D_ProcTexInit(&fog_pt_, 0, kRamp);
+            C3D_ProcTexClamp(&fog_pt_, GPU_PT_CLAMP_TO_EDGE, GPU_PT_CLAMP_TO_EDGE);
+            C3D_ProcTexCombiner(&fog_pt_, false, GPU_PT_U, GPU_PT_U);
+            C3D_ProcTexNoiseEnable(&fog_pt_, false);
+            C3D_ProcTexFilter(&fog_pt_, GPU_PT_LINEAR);
+            fog_ramp_ok_ = true;
         }
 
         // The snapshot texture: the 240x400 colour buffer copied whole into
@@ -1529,6 +1589,9 @@ private:
         // RenderDesc::frame_sizes: the geometry this list was read at.
         apply_frame_geometry();
         const bool inbetween = kind == Present::Inbetween;
+        // gEX3DSFrameNotShown: drawn, but neither screen gets it (the game
+        // never swaps it in); make_inbetween gave it no in-betweens.
+        const bool not_shown = !inbetween && frame_.not_shown;
         await_presenter();
         // GFX_CAPTURE.TXT "seq": every frame put on the screen.
         if (g_seq_request > 0) { seq_first_ = (int)frames_; seq_count_ = g_seq_request; g_seq_request = 0; }
@@ -1660,6 +1723,12 @@ private:
             if (img.addr == 0 || img.addr != frame_.color_image) continue;
             for (const rt64_3ds::DrawRecord& d : frame_.draws) if (d.rtt == r) { offscreen_frame = true; break; }
         }
+        // RenderDesc::shadow_mask_image: this frame's shadow image, drawn in
+        // the eyes' alpha (before the vertices go to the GPU: its rectangles
+        // are widened).
+        plan_shadow_mask(offscreen_frame);
+        // gEX3DSFog: which draws it fogs, and its colour.
+        plan_fog(offscreen_frame);
         // RenderDesc::fill_clear: the frame's leading full-screen fill
         // rectangle becomes the eyes' clear value, and is not drawn.
         u32 clear_value = eye_clear_;
@@ -1679,6 +1748,17 @@ private:
         C3D_FVUnifSet(GPU_VERTEX_SHADER, u_stereo_, 0.0f, 0.0f, 0.0f, 0.0f);
         C3D_FVUnifSet(GPU_VERTEX_SHADER, u_eye_, 1.0f, 0.0f, 0.0f, 0.0f);
         last_sa_ = last_sb_ = 0.0f;
+        if (u_fog_ >= 0) C3D_FVUnifSet(GPU_VERTEX_SHADER, u_fog_, fog_on_ ? fog_u_[0] : 0.0f, fog_on_ ? fog_u_[1] : 0.0f, 0.0f, 0.0f);
+        last_fogd_ = -1;
+        C3D_ProcTexBind(2, nullptr);
+        last_proctex_ = 0;
+        // gEX3DSFog's tables, once a frame: citro3d uploads them (640 words)
+        // with the first faded draw, and again on every bind, so a draw only
+        // turns the unit on and off.
+        if (fog_on_) {
+            C3D_ProcTexLutBind(GPU_LUT_RGBMAP, &fog_map_);
+            C3D_ProcTexColorLutBind(&fog_colors_);
+        }
         C3D_TexBind(0, &white_);
         C3D_TexBind(1, &white_);
         C3D_TexBind(2, &white_);
@@ -1731,7 +1811,7 @@ private:
             for (int k = 0; k < rt64_3ds::kMaxRtt; k++) last_into[k] = -1;
             for (size_t i = 0; i < frame_.draws.size(); i++) {
                 const int r = frame_.draws[i].rtt;
-                if (r >= 0 && r < rt64_3ds::kMaxRtt) last_into[r] = (int)i;
+                if (r >= 0 && r < rt64_3ds::kMaxRtt && r != mask_rtt_) last_into[r] = (int)i;   // the mask's are eye draws
             }
             for (int k = 0; k < rt64_3ds::kMaxRtt; k++) if (last_into[k] >= 0) hoist_rtt = true;
             for (size_t i = 0; hoist_rtt && i < frame_.draws.size(); i++) {
@@ -1742,7 +1822,7 @@ private:
                     if (d.tex[t].valid && r >= 0 && r < rt64_3ds::kMaxRtt && last_into[r] > (int)i) { hoist_rtt = false; break; }
                 }
             }
-            if (!hoist_rtt) for (const rt64_3ds::DrawRecord& d : frame_.draws) if (d.rtt >= 0) { eye_replay = false; break; }
+            if (!hoist_rtt) for (const rt64_3ds::DrawRecord& d : frame_.draws) if (d.rtt >= 0 && d.rtt != mask_rtt_) { eye_replay = false; break; }
         }
         u32* left_list = nullptr;
         u32 left_words = 0;
@@ -1785,6 +1865,7 @@ private:
                 if (split) last_tex_[0] = last_tex_[1] = nullptr;
             }
             apply_state(d, i, (pass == 0 && tgt != kFrameTarget) ? &fallbacks : nullptr);
+            if (mask_rtt_ >= 0 && tgt == -1 && (d.rtt == mask_rtt_ || (d.rtt < 0 && d.tex[0].valid && d.tex[0].rtt == mask_rtt_))) mask_state(d);
             {
                 // Face culling per eye: the interpreter keeps a world
                 // triangle either eye may see the front of (set_eye_cull),
@@ -1799,7 +1880,7 @@ private:
                 // eye's sign (u_eye_), so a draw's commands are the same for
                 // both eyes (every class's shift is odd in the eye).
                 float sa = 0.0f, sb = 0.0f;
-                if (sfd.on && d.rtt < 0) {
+                if (sfd.on && (d.rtt < 0 || d.rtt == mask_rtt_)) {
                     if (classes_[i] == kReticle && rt64_3ds::settings().crosshair_hud != 0) {
                         // The Crosshair row's "HUD depth": where the HUD is
                         // (a rectangle as the rectangles, triangles as the
@@ -1816,6 +1897,8 @@ private:
                     }
                     else rt64_3ds::stereo_shift(sfd, (rt64_3ds::StereoClass)classes_[i], d, 1, &sa, &sb);
                 }
+                // The shadow mask's clear covers the whole eye, unshifted.
+                if (d.rtt >= 0 && d.rtt == mask_rtt_ && d.kind != rt64_3ds::DrawRecord::Tris) sa = sb = 0.0f;
                 if (sa != last_sa_ || sb != last_sb_) {
                     C3D_FVUnifSet(GPU_VERTEX_SHADER, u_stereo_, sa, sb, 0.0f, 0.0f);
                     last_sa_ = sa; last_sb_ = sb;
@@ -1858,7 +1941,7 @@ private:
             if (hoist_rtt && pass == 0) {
                 // The off-screen images' draws first, in their order (above).
                 for (size_t i = 0; i < frame_.draws.size(); i++) {
-                    if (frame_.draws[i].rtt >= 0 && replayable(i)) draw_rec(i, frame_.draws[i].rtt);
+                    if (frame_.draws[i].rtt >= 0 && frame_.draws[i].rtt != mask_rtt_ && replayable(i)) draw_rec(i, frame_.draws[i].rtt);
                 }
                 if (cur_target_ != -1) bind_target(-1, pass);
                 hoisted_frames_++;
@@ -1874,10 +1957,11 @@ private:
                 if (!replayable(i)) continue;
                 // Off-screen images are drawn once (in the first pass, unshifted),
                 // and already when they went first.
-                if (d.rtt >= 0 && (pass != 0 || hoist_rtt)) continue;
+                const bool mask = d.rtt >= 0 && d.rtt == mask_rtt_;   // the shadow mask's: onto the eye, in every pass
+                if (d.rtt >= 0 && !mask && (pass != 0 || hoist_rtt)) continue;
                 if (offscreen_frame && d.rtt < 0) continue;
                 if ((int)i == fill_skip) continue;     // the eyes were cleared to it
-                draw_rec(i, d.rtt);
+                draw_rec(i, mask ? -1 : d.rtt);
             }
         }
         else {
@@ -1932,6 +2016,12 @@ private:
             set_cull(GPU_CULL_NONE);
             C3Di_UpdateContext();
         }
+        // Nor the fade's procedural texture unit (gEX3DSFog).
+        if (last_proctex_ == 1) {
+            C3D_ProcTexBind(2, nullptr);
+            last_proctex_ = 0;
+            C3Di_UpdateContext();
+        }
         // The left eye's draws, a command list kept for the right eye.
         if (eye_replay && pass == 0) close_segment(&left_list, &left_words);
         // A game frame's depth, copied once its left eye's draws are queued
@@ -1958,8 +2048,8 @@ private:
             if (tl_split != 0) { acc_left_ += tl_split - tl0; acc_right_ += tl1 - tl_split; }
             else acc_left_ += tl1 - tl0;
         }
-        if (!inbetween && !offscreen_frame) bottom_pass(vb, n);
-        if (vi_blanked_ && black_ != nullptr && !offscreen_frame) {
+        if (!inbetween && !offscreen_frame && !not_shown) bottom_pass(vb, n);
+        if (vi_blanked_ && black_ != nullptr && !offscreen_frame && !not_shown) {
             // The frame is drawn (the game may store it for an effect) but
             // the screen gets the black target, as the VI would show.
             clear_target(black_, C3D_CLEAR_COLOR, eye_clear_);
@@ -1969,7 +2059,7 @@ private:
         g_stats.combiner_fallbacks = fallbacks;
         g_stats.draws = (int)frame_.draws.size();
         g_stats.tris = (int)(frame_.verts.size() / 3);
-        presented_++;
+        if (!not_shown) presented_++;
         if (!offscreen_frame) { last_eye_[0] = cur_eye_[0]; last_eye_[1] = cur_eye_[1]; }
         if (record_only_) {
             // The in-betweens are drawn next; hand_off_recorded() does this
@@ -2036,7 +2126,14 @@ private:
             if (!hold) flush_pending_inbetween();
             return false;
         }
-        if (kind != Present::Normal) wait_present_slot();
+        if (not_shown) {
+            // As an in-between's draws above: with no eye marked used the
+            // frame end transfers nothing and asks for no swap, so the
+            // screens keep the frame before.
+            cur_eye_[0]->used = false;
+            if (cur_eye_[1] != nullptr) cur_eye_[1]->used = false;
+        }
+        else if (kind != Present::Normal) wait_present_slot();
         u64 te0 = svcGetSystemTick();
         C3D_FrameEnd(GX_CMDLIST_FLUSH);     // (see the in-between's above)
         acc_end_ += svcGetSystemTick() - te0;
@@ -2637,7 +2734,8 @@ private:
         const bool one_off_store = frame_.snapshot_request && !prev_stored_;
         prev_stored_ = frame_.snapshot_request;
         uint32_t* unsafe = nullptr;
-        if (frame_.snapshot_request && (!double_eyes_ || one_off_store)) unsafe = &inb_snapshot_;
+        if (frame_.not_shown) unsafe = &inb_hidden_;        // gEX3DSFrameNotShown: nothing toward it, nor from it (prev_list_ok_)
+        else if (frame_.snapshot_request && (!double_eyes_ || one_off_store)) unsafe = &inb_snapshot_;
         else if (frame_resized_) unsafe = &inb_resize_;
         else if (desc.depth_to_rdram && !double_eyes_) unsafe = &inb_depth_;
         else if (vi_blanked_) unsafe = &inb_blank_;
@@ -2984,6 +3082,8 @@ private:
     // fallbacks: counts the draws whose combiner is inexact (null: don't).
     void apply_state(const rt64_3ds::DrawRecord& d, size_t index, int* fallbacks) {
         u64 tp0 = tick();
+        // gEX3DSFog: this draw is fogged (plan_fog).
+        const bool fogd = fog_on_ && index < fog_draw_.size() && fog_draw_[index] != 0;
         // Textures.
         float us = 1.0f, vs = 1.0f, us1 = 1.0f, vs1 = 1.0f;
         for (int t = 0; t < 2; t++) {
@@ -3049,6 +3149,11 @@ private:
                 last_tex_[t] = &white_; last_tex_param_[t] = 0xFFFFFFFFu;
             }
         }
+        // gEX3DSFog: the procedural texture unit, on for a faded draw only.
+        if ((fogd ? 1 : 0) != last_proctex_) {
+            C3D_ProcTexBind(2, fogd ? &fog_pt_ : nullptr);
+            last_proctex_ = fogd ? 1 : 0;
+        }
         if (us != last_us_ || vs != last_vs_) {
             C3D_FVUnifSet(GPU_VERTEX_SHADER, u_uvscale_, us, vs, 0.0f, 0.0f);
             last_us_ = us; last_vs_ = vs;
@@ -3072,7 +3177,7 @@ private:
             memcmp(d.prim, last_prim_, 4) != 0 || memcmp(d.env, last_env_, 4) != 0 || memcmp(d.fog, last_fog_, 4) != 0 ||
             memcmp(d.blend, last_blend_, 4) != 0 ||
             d.prim_lod_frac != last_plf_ || d.kind != last_kind_ || d.geometry_mode != last_gm_ ||
-            rt64_3ds::red_textures(d) != last_red_) {
+            rt64_3ds::red_textures(d) != last_red_ || (fogd ? 1 : 0) != last_fogd_) {
             // Plans are cached: the same combiner/mode/colour set recurs across
             // draws and frames.
             // Exact key: every input plan_tev reads.
@@ -3102,6 +3207,27 @@ private:
                 plan = &red_plan;
             }
             last_red_ = red;
+            // gEX3DSFog: a last stage, the colour as it is and its alpha
+            // (1 - f) by TEXTURE3, times the combiner's where the draw
+            // blends or tests alpha (an opaque draw's alpha means nothing),
+            // where the combiner leaves one; the draw then blends.
+            rt64_3ds::TevPlan fog_plan;
+            if (fogd && plan->stages < 6) {
+                const uint32_t l = d.othermode_l;
+                const bool keeps_alpha = draw_blends(d) || (l & 3) == 1 || (l & 3) == 3 || (l & 0x3000) == 0x3000;
+                fog_plan = *plan;
+                rt64_3ds::TevStage& st = fog_plan.stage[fog_plan.stages++];
+                st.src_rgb[0] = GPU_PREVIOUS; st.src_rgb[1] = GPU_PREVIOUS; st.src_rgb[2] = GPU_PREVIOUS;
+                st.op_rgb[0] = GPU_TEVOP_RGB_SRC_COLOR; st.op_rgb[1] = GPU_TEVOP_RGB_SRC_COLOR; st.op_rgb[2] = GPU_TEVOP_RGB_SRC_COLOR;
+                st.func_rgb = GPU_REPLACE;
+                st.src_a[0] = keeps_alpha ? GPU_PREVIOUS : GPU_TEXTURE3; st.src_a[1] = GPU_TEXTURE3; st.src_a[2] = GPU_PREVIOUS;
+                st.op_a[0] = keeps_alpha ? GPU_TEVOP_A_SRC_ALPHA : GPU_TEVOP_A_ONE_MINUS_SRC_ALPHA;
+                st.op_a[1] = GPU_TEVOP_A_ONE_MINUS_SRC_ALPHA; st.op_a[2] = GPU_TEVOP_A_SRC_ALPHA;
+                st.func_a = keeps_alpha ? GPU_MODULATE : GPU_REPLACE;
+                st.constant = 0xFFFFFFFFu;
+                plan = &fog_plan;
+            }
+            last_fogd_ = fogd ? 1 : 0;
             plan_fallbacks_ = plan->fallbacks;
             if (plan->stages != last_plan_.stages || plan->buffer_color != last_plan_.buffer_color ||
                 memcmp(plan->stage, last_plan_.stage, sizeof(rt64_3ds::TevStage) * plan->stages) != 0) {
@@ -3138,7 +3264,7 @@ private:
         // lossy hash (a packed key let a 1-cycle rectangle equal a 2-cycle
         // triangle and scissor bits spill into othermode_l's).
         const MiscKey misc_key{ l, d.othermode_h & 0x300000u, { d.scissor[0], d.scissor[1], d.scissor[2], d.scissor[3] },
-                                (uint8_t)d.kind, d.blend[3], (uint8_t)(d.rtt >= 0 ? 1 : 0) };
+                                (uint8_t)d.kind, d.blend[3], (uint8_t)(d.rtt >= 0 ? 1 : 0), (uint8_t)(fogd ? 1 : 0) };
         if (misc_valid_ && misc_key == last_misc_) { prof_[2] += tick() - tp2; return; }
         last_misc_ = misc_key;
         misc_valid_ = true;
@@ -3159,7 +3285,7 @@ private:
         C3D_DepthTest(zcmp, zcmp ? GPU_GREATER : GPU_ALWAYS, wmask);
 
         // Blending: force-blend with memory colour by source alpha.
-        const bool blend = draw_blends(d);
+        const bool blend = draw_blends(d) || fogd;     // gEX3DSFog: a faded draw blends
         if (blend) C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
         else C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
 
@@ -3270,7 +3396,7 @@ public:
         if (rtt_capture_armed_ && frames_ > 10) {
             // Keep this frame's RDRAM and task; send_dl keeps them if the
             // frame turns out to draw into an off-screen image.
-            if (capture_copy_ == nullptr) capture_copy_ = (uint8_t*)malloc(16u * 1024 * 1024);
+            if (capture_copy_ == nullptr) capture_copy_ = capture::take_copy();
             if (capture_copy_ != nullptr) { memcpy(capture_copy_, rdram_, 16u * 1024 * 1024); rtt_capture_task_ = *task; }
         }
         if (want < 0 || (int)frames_ < want) return;   // (frames_ moves by two per list with in-between frames)
@@ -3290,7 +3416,7 @@ public:
         if (pair_first) capture_pair_next_ = true;
         // Snapshot RDRAM and the task now; the slow SD write happens after
         // this frame is drawn (the game thread keeps changing RDRAM).
-        if (capture_copy_ == nullptr) capture_copy_ = (uint8_t*)malloc(16u * 1024 * 1024);
+        if (capture_copy_ == nullptr) capture_copy_ = capture::take_copy();
         if (capture_copy_ == nullptr) {
             // No memory for the copy (a game whose RDRAM model leaves the
             // console little, Dinosaur Planet's 72 MB): written now, from
@@ -4899,6 +5025,175 @@ public:
     }
     // What apply_state and the shift cache: forgotten, so the next draw sets
     // all of its state itself.
+    // gEX3DSFog: the draws this frame fades (the world's perspective
+    // triangles onto the eye reaching past the fog's start; the fade takes
+    // a last combiner stage where the combiner leaves one). A faded draw blends into
+    // what is behind it by its fog amount: the sky, drawn first, wherever
+    // nothing nearer was drawn before it. So the world dissolves into the
+    // sky itself, whatever it holds there (Spiral Mountain's is green below
+    // its clouds: far hills), and is gone at the fog's end, where the game's
+    // cut-off leaves the sky showing: no single fog colour matched both.
+    void plan_fog(bool offscreen_frame) {
+        const rt64_3ds::FrameRecord& f = frame_;
+        fog_on_ = fog_ramp_ok_ && u_fog_ >= 0 && !offscreen_frame && f.fog_end > f.fog_start && f.fog_start >= 0.0f;
+        if (!fog_on_) return;
+        const rt64_3ds::RenderDesc& desc = rt64_3ds::render_desc();
+        fog_draw_.assign(f.draws.size(), 0);
+        for (size_t i = 0; i < f.draws.size(); i++) {
+            const rt64_3ds::DrawRecord& d = f.draws[i];
+            if (d.screen != 0 || d.rtt >= 0 || d.count == 0 || d.kind != rt64_3ds::DrawRecord::Tris || !d.perspective) continue;
+            if (rt64_3ds::classify_draw(d, desc) != rt64_3ds::StereoClass::World) continue;
+            // Only a draw reaching past the fog's start: a faded draw blends,
+            // and runs the procedural texture unit, over every pixel.
+            const rt64_3ds::Vtx3ds* v = f.verts.data() + d.first;
+            bool far = false;
+            for (uint32_t k = 0; k < d.count && !far; k++) far = v[k].w > f.fog_start;
+            if (far) {
+                fog_draw_[i] = 1;
+                fog_draws_++;
+            }
+        }
+        fog_u_[0] = f.fog_start;
+        fog_u_[1] = 1.0f / std::max(1.0f, f.fog_end - f.fog_start);
+        fog_u_[2] = 1.0f;
+        fog_frames_++;
+    }
+
+    // ---- RenderDesc::shadow_mask_image
+    int mask_rtt_ = -1;             // this frame's shadow image (FrameRecord::rtts), or -1
+    uint8_t mask_alpha_ = 0x80;     // the darkening: its rectangles' primitive alpha
+    uint32_t mask_frames_ = 0;      // frames drawn with it, this report
+
+    // Whether this frame draws its shadow image in the eyes' alpha (it
+    // clears it, draws perspective triangles into it, and only rectangles
+    // onto the eye sample it, with TEXEL0 alone), and if so its clear
+    // stretched over the whole eye and its rectangles widened: the eyes'
+    // silhouettes lie apart by their shift, and the 5:3 margins hold world
+    // the N64's image never had.
+    void plan_shadow_mask(bool offscreen_frame) {
+        mask_rtt_ = -1;
+        const rt64_3ds::RenderDesc& desc = rt64_3ds::render_desc();
+        if (desc.shadow_mask_image == 0 || !desc.render_to_texture || offscreen_frame || frame_.frame_sample_last >= 0) return;
+        int r = -1;
+        for (int k = 0; k < rt64_3ds::kMaxRtt; k++) if (frame_.rtts[k].addr == desc.shadow_mask_image) r = k;
+        if (r < 0) return;
+        bool tris = false, overlay = false, clear = false;
+        uint8_t alpha = 0;
+        for (const rt64_3ds::DrawRecord& d : frame_.draws) {
+            for (int t = 0; t < 2; t++) {
+                if (!d.tex[t].valid || d.tex[t].rtt != r) continue;
+                // Only the eye's rectangles may read it, from TEXEL0.
+                if (t != 0 || d.rtt >= 0 || d.kind != rt64_3ds::DrawRecord::TexRect) return;
+                if (!overlay) alpha = d.prim[3];
+                overlay = true;
+            }
+            if (d.rtt != r) continue;
+            if (d.kind == rt64_3ds::DrawRecord::Tris) { if (d.count > 0 && d.perspective) tris = true; }
+            else if (d.kind == rt64_3ds::DrawRecord::FillRect) { if (tris) return; clear = true; }
+            else return;                    // a texture drawn into it: an image after all
+        }
+        if (!tris || !overlay || !clear || alpha == 0) return;
+        mask_rtt_ = r;
+        mask_alpha_ = alpha;
+        mask_frames_++;
+        const float x_lo = -geo_.x0 - 16.0f, x_hi = (float)geo_.w + geo_.x0 + 16.0f;
+        const float img_w = (float)frame_.rtts[r].width;
+        constexpr float kMargin = 12.0f;
+        // The silhouette's own extent on the screen. An in-between draws it
+        // where it is between the frames, but the rectangles laying it over
+        // the frame are the game frame's (rectangles don't move): in a jump
+        // or a fall the silhouette left them by more than the margin, and
+        // the in-between's shadow was cut off along their edge. So the
+        // rectangles take the union of theirs and the silhouette's, as one
+        // (two would darken their overlap twice); only the silhouette's
+        // alpha darkens, wherever the rectangle reaches.
+        float sx0 = 1e9f, sx1 = -1e9f, sy0 = 1e9f, sy1 = -1e9f;
+        for (const rt64_3ds::DrawRecord& d : frame_.draws) {
+            if (d.rtt != r || d.kind != rt64_3ds::DrawRecord::Tris) continue;
+            const rt64_3ds::Vtx3ds* v = frame_.verts.data() + d.first;
+            for (uint32_t k = 0; k < d.count; k++) {
+                if (v[k].w <= 0.0f) continue;
+                const float x = v[k].x / v[k].w, y = v[k].y / v[k].w;
+                sx0 = std::min(sx0, x); sx1 = std::max(sx1, x);
+                sy0 = std::min(sy0, y); sy1 = std::max(sy1, y);
+            }
+        }
+        float ux0 = 1e9f, ux1 = -1e9f, uy0 = 1e9f, uy1 = -1e9f;
+        rt64_3ds::Vtx3ds* first_rect = nullptr;
+        uint32_t first_count = 0;
+        for (const rt64_3ds::DrawRecord& d : frame_.draws) {
+            const bool fill = d.rtt == r && d.kind == rt64_3ds::DrawRecord::FillRect;
+            const bool rect = d.rtt < 0 && d.tex[0].valid && d.tex[0].rtt == r;
+            if ((!fill && !rect) || d.count == 0) continue;
+            rt64_3ds::Vtx3ds* v = frame_.verts.data() + d.first;
+            float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+            for (uint32_t k = 0; k < d.count; k++) {
+                x0 = std::min(x0, v[k].x); x1 = std::max(x1, v[k].x);
+                y0 = std::min(y0, v[k].y); y1 = std::max(y1, v[k].y);
+            }
+            if (fill) {
+                for (uint32_t k = 0; k < d.count; k++) {
+                    v[k].x = v[k].x <= x0 ? x_lo : x_hi;
+                    v[k].y = v[k].y <= y0 ? -16.0f : (float)geo_.h + 16.0f;
+                }
+                continue;
+            }
+            // Out to the eye's edge where the rectangle met the image's.
+            ux0 = std::min(ux0, x0 <= 0.5f ? x_lo : x0 - kMargin);
+            ux1 = std::max(ux1, x1 >= img_w - 0.5f ? x_hi : x1 + kMargin);
+            uy0 = std::min(uy0, y0 - kMargin);
+            uy1 = std::max(uy1, y1 + kMargin);
+            if (first_rect == nullptr) { first_rect = v; first_count = d.count; }
+            else {
+                for (uint32_t k = 0; k < d.count; k++) { v[k].x = v[0].x; v[k].y = v[0].y; }   // folded into the first
+            }
+        }
+        if (first_rect == nullptr) return;
+        if (sx1 >= sx0) {
+            ux0 = std::min(ux0, sx0 - kMargin); ux1 = std::max(ux1, sx1 + kMargin);
+            uy0 = std::min(uy0, sy0 - kMargin); uy1 = std::max(uy1, sy1 + kMargin);
+        }
+        float x0 = 1e9f, y0 = 1e9f;
+        for (uint32_t k = 0; k < first_count; k++) { x0 = std::min(x0, first_rect[k].x); y0 = std::min(y0, first_rect[k].y); }
+        for (uint32_t k = 0; k < first_count; k++) {
+            first_rect[k].x = first_rect[k].x <= x0 ? ux0 : ux1;
+            first_rect[k].y = first_rect[k].y <= y0 ? uy0 : uy1;
+        }
+    }
+
+    // A draw of this frame's shadow mask onto the eye, after apply_state:
+    // the clear (alpha 0), a silhouette triangle (alpha mask_alpha_ where it
+    // passes the depth test as recorded) or a rectangle laying it over the
+    // frame (colour times one minus the eye's alpha). Textures go unread;
+    // the next draw sets its state again.
+    void mask_state(const rt64_3ds::DrawRecord& d) {
+        C3D_TexEnv* env = C3D_GetTexEnv(0);
+        C3D_TexEnvInit(env);
+        C3D_TexEnvSrc(env, C3D_Both, GPU_CONSTANT, GPU_CONSTANT, GPU_CONSTANT);
+        C3D_TexEnvFunc(env, C3D_Both, GPU_REPLACE);
+        for (int i = 1; i < 6; i++) C3D_TexEnvInit(C3D_GetTexEnv(i));
+        C3D_AlphaTest(false, GPU_ALWAYS, 0);
+        if (d.rtt >= 0 && d.kind != rt64_3ds::DrawRecord::Tris) {
+            C3D_TexEnvColor(env, 0x00000000);
+            C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_ALPHA);
+            C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+        }
+        else if (d.rtt >= 0) {
+            C3D_TexEnvColor(env, (u32)mask_alpha_ << 24);
+            const bool zcmp = (d.othermode_l & 0x10) != 0;
+            C3D_DepthTest(zcmp, zcmp ? GPU_GREATER : GPU_ALWAYS, GPU_WRITE_ALPHA);
+            C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+        }
+        else {
+            C3D_TexEnvColor(env, 0x00000000);
+            C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+            C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ZERO, GPU_ONE_MINUS_DST_ALPHA, GPU_ZERO, GPU_ONE);
+        }
+        last_plan_.stages = -1;
+        last_cc_[0] = last_cc_[1] = 0xFFFFFFFFu;
+        misc_valid_ = false;
+    }
+
     void forget_draw_state() {
         last_cull_ = -1;
         last_zoff_ = -1.0f;
@@ -4910,6 +5205,7 @@ public:
         last_plan_.stages = -1;
         misc_valid_ = false;
         last_sa_ = last_sb_ = 1e30f;
+        last_fogd_ = -1;
     }
     uint32_t eye_frames_ = 0, eye_replays_ = 0; // frames drawn for two eyes / the right eye from the left's commands, this report
     uint32_t hoisted_frames_ = 0;               // ... of which drew their off-screen images first, this report
@@ -4969,6 +5265,17 @@ public:
     uint8_t* capture_copy_ = nullptr;
     OSTask capture_task_{};
     C3D_Tex white_{};
+    // ---- gEX3DSFog (plan_fog, apply_state)
+    C3D_ProcTex fog_pt_{};
+    C3D_ProcTexLut fog_map_{};
+    C3D_ProcTexColorLut fog_colors_{};
+    bool fog_ramp_ok_ = false;
+    int last_proctex_ = -1;             // the procedural texture unit is on (a faded draw)
+    bool fog_on_ = false;               // this frame has fog
+    std::vector<uint8_t> fog_draw_;     // this frame's draws it fades
+    float fog_u_[3] = { 0.0f, 0.0f, 0.0f };       // the shader's fog uniform: start, 1 / (end - start)
+    int last_fogd_ = -1;
+    uint32_t fog_frames_ = 0, fog_draws_ = 0;     // this report
     C3D_Tex snapshot_[rt64_3ds::kMaxSnapshots]{};
     int last_snap_slot_ = 0;                // the slot copy_snapshot_to last filled (verify_snapshot)
     uint32_t snapshots_ = 0;
@@ -4977,7 +5284,7 @@ public:
     uint32_t debug_from_ = 0, debug_count_ = 0, debug_step_ = 1;
     DVLB_s* dvlb_ = nullptr;
     shaderProgram_s prog_{};
-    int u_xform_ = -1, u_stereo_ = -1, u_eye_ = -1, u_uvscale_ = -1, u_uv1_ = -1;
+    int u_xform_ = -1, u_stereo_ = -1, u_eye_ = -1, u_uvscale_ = -1, u_uv1_ = -1, u_fog_ = -1;
     float last_uv1_[4] = { -1.0f, -1.0f, -1.0f, -1.0f };
     C3D_Mtx proj_{};
     GpuVertex* vbo_[4] = { nullptr, nullptr, nullptr, nullptr };
@@ -5003,6 +5310,7 @@ public:
     // run, lists to drop before the next, runs this report.
     static constexpr uint32_t kProbeLists = 8, kProbeEvery = 30, kProbeEveryMax = 240;
     uint32_t probe_left_ = 0, probe_every_ = kProbeEvery, probes_ = 0;
+    uint32_t inb_hidden_ = 0;       // gEX3DSFrameNotShown
     uint32_t inb_snapshot_ = 0, inb_rtt_ = 0, inb_offscreen_ = 0, inb_blank_ = 0, inb_depth_ = 0;   // unsafe, by what
     bool prev_stored_ = false;                  // the last game list stored the screen (one_off_store)
     uint32_t inb_after60_ = 0, inb_after_unsafe_ = 0;
@@ -5054,9 +5362,9 @@ public:
     struct MiscKey {
         uint32_t oml, omh_cycle;
         int16_t scissor[4];
-        uint8_t kind, alpha_ref, rtt;
+        uint8_t kind, alpha_ref, rtt, fade;
         bool operator==(const MiscKey& o) const {
-            return oml == o.oml && omh_cycle == o.omh_cycle && kind == o.kind && alpha_ref == o.alpha_ref && rtt == o.rtt &&
+            return oml == o.oml && omh_cycle == o.omh_cycle && kind == o.kind && alpha_ref == o.alpha_ref && rtt == o.rtt && fade == o.fade &&
                    scissor[0] == o.scissor[0] && scissor[1] == o.scissor[1] && scissor[2] == o.scissor[2] && scissor[3] == o.scissor[3];
         }
     };
@@ -5197,3 +5505,5 @@ bool rt64_3ds::read_back_frame(uint8_t* rdram, uint32_t fb_addr, uint32_t fb_wid
     fprintf(stderr, "rt64-3ds: frame read back into %06x (%d,%d %dx%d)\n", fb_addr & 0xFFFFFF, x, y, w, h);
     return true;
 }
+
+size_t rt64_3ds::read_room_bytes(const rt64_3ds::ReadRoom& room) { return rt64_3ds::Interpreter::defer_room_bytes(room); }

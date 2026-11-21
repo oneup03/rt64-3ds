@@ -151,7 +151,7 @@ renderer can't find out from the display lists:
 |---|---|
 | `gbi` | `Gbi::F3DEX` for F3DEX/F3DEX 1.x games (Banjo builds its patches with `-DF3DEX_GBI`). The default is F3DEX2. GBI1 commands run in the interpreter's single dispatch: `kF3dexOp` gives them numbers of their own, and each case rewrites the command into F3DEX2's form and jumps to that command's case. |
 | `vi_width`, `vi_height` | The game's framebuffer size (DK64 320x240, Banjo 292x216). The frame is placed on the 400x240 screen as RT64 places it: scaled uniformly to the height, centred, with widescreen margins in N64 units. Don't patch the game's framebuffer size. |
-| `render_to_texture` | On for games that draw the world into an off-screen colour image and then sample it (Banjo's jiggy transition and picture puzzles). A frame that ends on an off-screen image isn't presented, as on the VI. An 8-bit image (Banjo-Tooie's shadow: Banjo's silhouette drawn into a 304-wide image of bytes, then laid over the frame by two rectangles reading it as CI8 with no palette) keeps the RDP's red channel, what it writes there, in its texture's red, and is cleared to the fill word's first byte; 8-bit tiles read it back as that byte in every channel, the combiner taking red. Before, those tiles read RDRAM the GPU never wrote (stripes where the shadow should be). |
+| `render_to_texture` | On for games that draw the world into an off-screen colour image and then sample it (Banjo's jiggy transition and picture puzzles). A frame that ends on an off-screen image isn't presented, as on the VI. An 8-bit image (Banjo-Tooie's shadow: Banjo's silhouette drawn into a 304-wide image of bytes, then laid over the frame by two rectangles reading it as CI8 with no palette) keeps the RDP's red channel, what it writes there, in its texture's red, and is cleared to the fill word's first byte; 8-bit tiles read it back as that byte in every channel, the combiner taking red. Before, those tiles read RDRAM the GPU never wrote (stripes where the shadow should be). A tile that loads a block of such an image and wraps at its mask (Banjo-Tooie's puzzle pieces: each loads its 32x32 block of the live picture, its vertices 0..32 against a tile placed where the piece is) is read from the whole image, so each triangle is moved back by whole mask periods into the block, as the RDP's wrap puts it; unwrapped, every piece showed the first block. |
 | (snapshots) | Storage buffers the game copies the presented frame into with rectangles are found by themselves (patch RAM, or any off-screen image with `render_to_texture`); up to `kMaxSnapshots` (4) of them at a time, each with a GPU copy of the frame presented when it was stored into (Dinosaur Planet's dissolve blends two, its pause a third; the least recently stored into makes way). `snapshot_buffers` | The RDRAM addresses the game copies the presented frame into with rectangles (DK64's pause background). They're sampled from a copy of the screen. |
 | `sample_drawn_frame` | For games that copy strips of the frame just drawn into images with texture rectangles and draw with them (Goemon's menu rims): a copy of each eye's frame is kept for the frames that do it. |
 | `force_lod_branch` | `true` (the desktop frontends' setting) always draws the near model of a `gSPBranchLessZ` pair. Set it `false` to keep the game's own level of detail, which is cheaper (Banjo and, since 2026-10-14, DK64 on both consoles). |
@@ -172,6 +172,7 @@ renderer can't find out from the display lists:
 | (presented framebuffers) | The buffers the VI shows are read from its origin register before each list (`note_vi_origin`; the register carries the mode's field offset, so a colour image up to 4 KB below one matches): a list drawing into one is on screen wherever the buffer lives, even above the 8 MB mark that `render_to_texture` otherwise takes as off-screen (Dinosaur Planet keeps its 640x480 front-end buffers in patch RAM), and even when the game names that buffer as its depth image (its 480p mode has no room for one). A list that ends on a storage buffer it only copied the screen into is still on screen. `gEXSetRectAlign` offsets are in the rectangle's own quarter pixels, as RT64 adds them, and an anchored edge also moves by its origin's place in the frame (RT64's `movedFromOrigin`: origin / `G_EX_ORIGIN_RIGHT` of the width) before it goes to that edge of the wide screen, so the usual right origin with a `-width * 4` offset keeps the game's coordinate by the right edge (it had landed a frame's width to the left: Dinosaur Planet's inventory scroll and active-spell ring on the left side). `gEXSetScissorAlign` applies to the `G_SETSCISSOR`s after it the same way, held within its bounds (it was ignored, and the scroll's strip was clipped away). |
 | `inbetween_offscreen` | With `render_to_texture`: the game draws its off-screen images anew every frame (Dinosaur Planet's shadow textures), so a list drawing off screen keeps its in-betweens, which draw their own versions of those images. Off: such a list gets none (`rtt` in the reasons), as an image drawn once and sampled for many frames must not be redrawn. |
 | `offscreen_overlay_depth` | With `render_to_texture`, in 3D: a rectangle that lays an off-screen image back over the frame is shifted in the eyes as a world draw at the mean view distance of the perspective triangles drawn into that image this frame, not as a rectangle. Banjo-Tooie's shadow is Banjo's silhouette drawn from the world camera, flat on the ground, then laid over the frame by two rectangles: on the screen plane it floated in front of the ground. Off by default: an image shown as a picture (Banjo's jiggy transition) is not of the world's depth. |
+| `shadow_mask_image` | With `render_to_texture`: the RDRAM address of an off-screen image the game draws a shadow into and darkens the frame with (0, the default: none). A frame that clears that image, draws perspective triangles into it and lays it over the frame with textured rectangles draws it in each eye's alpha instead: the clear sets the eye's alpha to 0, the triangles set it to the rectangles' primitive alpha where they pass the eye's depth test as recorded, and the rectangles, widened a little, scale the eye's colour by one minus that alpha. Banjo-Tooie's silhouette is a decal against the frame's depth, so on the N64 a rock or a step in its way cuts it; as an image it lay across them, and in 3D at one depth. A frame that samples itself (`sample_drawn_frame`) keeps the image. |
 | `cut_min_jump` | Frame interpolation: a world camera that moves more than this many units between two lists, and ten times its move before, is a scene cut (no in-between). 5 by default; a fast camera that starts from rest (Dinosaur Planet's Cloudrunner at 20 units a frame) needs a higher floor, 40, or its first move drops an in-between. Banjo-Tooie's world is larger: its camera starts walks at 7-10 units a list and its C-button swings at 130-250, and its patches mark the game's own cuts with new camera ids, so it sets 500. The move before counts only when it was measured (a camera load with no partner in its own list, as when a game reloads its camera more often than the list before did, is not a camera at rest). The log names the first 30 cuts with their move (`camera cut (group ... moved N units, M the list before)`) or turn. |
 | `view_float_origin` | The game's `gEXSetViewMatrixFloat` carries a floating world origin in its translation (Dinosaur Planet's gWorldX/Z, moved 640 units at a time as the player crosses map blocks, the camera and every object with it): a list whose origin moved from the list before goes without in-betweens (`rebase` in the stats line's reasons; the first 20 logged). The cut rule above misses a move made at speed (Dinosaur Planet's Cloudrunner flight moves its origin every ~400 frames shown, and the rule caught some), and an in-between put the camera halfway between the two origins, whatever it draws without interpolating 320 units off for a frame: the sky and the ship "jumping back and forth". The first non-zero translation on the screen in a frame counts (a shadow pass loads an identity); RT64 keeps the matrix but does not interpolate with it. Off by default: a game whose view matrix float is its camera's would lose every in-between. |
 | `decal_window` | Decals (`ZMODE_DEC`) pass within RT64's window (`RasterPS.hlsl`): the surface no more than max(`CoplanarDepthTolerance` at the decal's depth, 0.0005 halved for each leading one of the RDP's depth up to an eighth, and the decal's own depth change per pixel) in front of it, instead of a fixed 0.0004 of depth. The PICA has one depth test, so the decal is moved that much nearer and drawn GEQUAL. Far away the fixed nudge took in surfaces a few units in front: Dinosaur Planet's wall switch, 3 units before the wall that a dark decal lies on, went black from a few metres away (0.00017 of depth apart at 280 units). Checked on the game's captures: the only other change is a decal no longer showing through a surface 24 units in front of it. Off by default. |
@@ -243,6 +244,21 @@ What the in-betweens can't do:
   level of detail (`gSPBranchLessZ`) or draw what the game frame didn't.
 - They draw only: the game's own frames keep their timing, and a game that
   measures its frame rate still measures the game's (see "Game timing").
+
+### Frames the game doesn't show
+
+The renderer shows each list's frame when it is drawn; the N64 shows a
+frame when the game swaps it in. A game that skips a swap draws a frame
+the N64 never shows. Banjo-Tooie does it at a map change: the frame drawn
+after the wipe, with the change asked for, is never swapped in, and the
+frame before stays on the screen through the load (its VI origin, logged
+in Azahar, stays on that frame's buffer until the new map's first frame).
+The game's patches mark such a frame with `gEX3DSFrameNotShown(gfx++)`
+(`include/rt64_3ds_gbi.h`, once anywhere in its lists, read whether or not
+the HUD is on the touch screen): it is drawn, so what it draws off screen
+is there for later frames, but neither screen changes (its eyes are not
+marked used, so the frame end transfers nothing), and it gets no
+in-betweens, toward it or from it (`not-shown` in the reasons).
 
 ### The budget and its probes
 
@@ -368,7 +384,8 @@ and the lines every fifth second, with `frame_cap=2` and 3D on:
   set and an in-between stores nothing, so Dinosaur Planet, which stores
   every frame, still gets its in-betweens), `rtt`, `offscreen`, `blanked`,
   `depth` (`depth_to_rdram` without `double_eyes`), `after60` (the game asked 60 or
-  more), `after-unsafe`, `cut`, `untagged`, `diverged` (the match failed).
+  more), `after-unsafe`, `cut`, `untagged`, `diverged` (the match failed),
+  `not-shown` (`gEX3DSFrameNotShown`).
   `game asks` is what `gEXSetRefreshRate` asked for; log it beside the
   achieved rate, since Banjo asks 20 in many cutscenes.
 - **`frame interpolation on:`** the second's frames shown and in-betweens,
@@ -571,6 +588,41 @@ convergence the frame can reach), and the GPU culls each eye's back faces
 frame copy). On Dinosaur Planet's capture at full separation that kept 1 %
 more triangles; with the 3D off nothing changes.
 
+### Distance fog for a game's own cut-off
+
+A game whose world has no draw distance of its own can be given one in its
+patches (Banjo-Tooie's level geometry is culled against the view's sides
+only, so its patches can skip what lies beyond a distance ahead of the
+camera), but the edge shows. `gEX3DSFog(gfx, start, end)`
+(`include/rt64_3ds_gbi.h`; two commands, once anywhere in the frame's lists)
+fades that frame's world draws from none at view distance `start` to gone
+at `end`, counted as the world projection's `w` (the distance along the
+view axis, so a patch's cut-off should count the same way: what it skips
+lies wholly past `end`). `w` is that distance times the projection's own
+scale, which need not be 1: Banjo-Tooie builds its perspective times a half,
+so its `w` is half the distance, and a fade first given in distances began
+past the cut-off, where nothing was left to fade. A faded draw blends into what is already behind
+it, which is the sky (drawn first) wherever nothing nearer was drawn
+before it: the world dissolves into the sky itself, so where the cut-off
+removed something the sky shows as the fade would have shown it. A single
+fog colour was tried first and could not match: Banjo-Tooie's skies are
+painted (Spiral Mountain's is green below its clouds, as far hills). The
+vertex shader turns `w` into the fade's amount in texcoord2, which the
+procedural texture unit (an identity map into a 128-entry white colour
+table whose alpha runs 0 to 255: the table's width is an 8-bit register
+field, and 256 entries read as none, which faded nothing) gives as
+TEXTURE3's alpha to one stage after the
+combiner's: the colour as it is, the alpha `1 - f`, times the combiner's
+where the draw blends or tests alpha; the draw then blends. Texture units 0
+and 1 stay the game's (a fade through unit 1 left Banjo-Tooie's two-texture
+rock unfaded beside cut-away scenery). Only draws reaching past `start` are
+faded (the unit runs, and blending reads the target, over every pixel they
+cover), and only those whose combiner leaves a stage. Within the fade a
+surface drawn early can hide one behind it that would have shown through
+it. The 3DS's own fog unit is not used: it counts depth-buffer values,
+which for a perspective's far distances all fall in its first entry. The
+log's `fog in N frames` line (log_level 2) counts the faded draws.
+
 ### Textures in VRAM
 
 Textures go to VRAM, where the GPU reads them faster than from the linear
@@ -671,7 +723,9 @@ Check a frame on the host before blaming the console: set
 `GFX_CAPTURE.TXT` to a frame number to write that frame's RDRAM and task to
 `gfx_task.bin` (or hold SELECT for a second with the Game page's Hold SELECT
 on Debug Capture, `dbg_capture=1` in
-`settings.ini`, or `CAPTURE` in a test script). One writer thread writes
+`settings.ini`, or `CAPTURE` in a test script; on Capture pair,
+`dbg_capture=2`, the frame and the next, `gfx_task.bin` and `gfx_task1.bin`,
+for an in-between: see "Checking an in-between on the host"). One writer thread writes
 captures (about 11 s for the 16 MB on the console) while the game plays on;
 one asked for meanwhile is refused, and the touch screen says so. Then
 `tools/dl_test` renders it with the RDP's own formulas (`DL_GBI=f3dex
@@ -1182,10 +1236,11 @@ read from a photograph:
   `recomp3ds: STALL: the main thread has not run for N s; game thread
   running: <name> (for how long); wake-ups since of the others: ...` and
   `STALL over` when it runs again.
-- The touch screen's bottom three rows turn red while the main thread or
-  the frames have stopped for 3 s (15 s while the game has the video
-  blanked: DK64 draws nothing through its loads, 4-7 s on an Old 3DS,
-  which lit the row at every load), or the log's card write
+- The touch screen's bottom three rows turn red while the main thread has
+  stopped for 3 s, the frames for 5 s (Tooie's longest load in its demos,
+  the video shown, is 3.1 s on an Old 3DS) or for 15 s while the game has
+  the video blanked (DK64 draws nothing through its loads, 4-7 s on an Old
+  3DS, which lit the row at every load), or the log's card write
   (`log_write_stuck_ms`) for 15 s (a slow card takes over 3 s for some
   writes once the log is a few MB) (not while the HOME Menu or sleep has the screens, not before the
   first frame), drawn from the watcher's own thread with a try-lock and its
@@ -1291,8 +1346,8 @@ What has frozen a console so far:
   swapped (three cores: 26.9).
 - With two cores, `GameDesc::two_cores_game_on_core0` puts the game on
   core 0 (whole) and the renderer, audio task and synth on core 1 (its
-  80 %). The larger load should get core 0: Goemon's renderer (off), but
-  Banjo's game (on), whose core was full at the Old clock (13-20 lists a
+  80 %). The larger load should get core 0: Goemon's and Tooie's renderer
+  (off), but Banjo's game (on), whose core was full at the Old clock (13-20 lists a
   second against 30 asked, core 1 at 75-90 %, core 0 at 55 %). Banjo over
   17 minutes each way: the same frame rate (16.3 and 16.1 lists a second
   where the game asks 20), because its frame is the game's work plus the
@@ -1301,6 +1356,17 @@ What has frozen a console so far:
   The small threads don't matter: the synth 4-6 % of a core, the audio
   task idle with the DSP engine, the log writer, stall watch, VI and timer
   threads little.
+- `dbg_cores` (settings.ini, read at start) tries the layouts without a
+  build: 1 the game on core 1, 2 the game on core 0; 0 the game's. Tooie
+  on an Old 3DS (2026-11-20/21, the same 25 minutes of its demos): the
+  game on core 1 met its 30 fps 33% of the time and its 20 fps 90%. On
+  core 0 with the lists' read there too (`two_cores_read_on_game_core`)
+  13% and 83%: core 0 (the game and the read) was full while core 1 had
+  40% spare, though the audio underran in 6% of seconds against 17.5%.
+  The synthesizer moved beside the game on core 1 kept the frame rate and
+  underran more, 22% of seconds: it runs above the game's audio thread,
+  which the underruns wait on. With the game on core 0 alone (its opening
+  cinematic) core 1, the renderer's, ran at 85-93% and core 0 at 45-60%.
 - `GameDesc::two_cores_read_on_game_core` (with the game on core 0): each
   display list's read, up to "parsed", runs on a reader thread on core 0
   while the gfx thread on core 1 waits, then the gfx thread draws it
@@ -1314,6 +1380,14 @@ What has frozen a console so far:
   against about 21 on core 0). A game that does not wait on "parsed"
   should leave it off: there the read on core 1 runs beside the game. The
   reader flushes the vertices it wrote from its own core.
+  The reader's room for a list's deferred work (`RenderDesc::read_room`:
+  vertices loaded and output, triangles, runs, transforms, lights) is made
+  once, about 8.5 MB by default. `Auto` ROM placement counts it when the
+  layout starts the reader (the ROM line's "list reader" figure). With
+  log_level 2 the log's "deferred room peaks" line gives each part's most
+  in a list, its size and what a full part lost. Tooie's 32 MB ROM on an
+  Old 3DS failed its allocation beside the default room, when it tried the reader; its lists used
+  under half of a 2.1 MB room sized from those peaks.
   With the reader on core 0 (2026-10-07), Banjo got 16.8 and 19.2 lists a
   second (from 16.3 and 18.7), core 0 at 95 % and core 1 at 35 %. At first
   the reader ran above the game's threads. Banjo's audio thread then
@@ -1436,7 +1510,7 @@ the early-drawn, eye-replay, depth-copy, build-split and CULLDL A/Bs, and the
 | `dbg_gpu_debug_from`, `dbg_gpu_debug_count`, `dbg_gpu_debug_sync` | With `count` above 0: the GPU debug mode (a sync per draw with `sync` 1, to find the draw that hangs the GPU) for `count` frames from `from`. |
 | `dbg_aim_tex_log` | Logs every candidate reticle texture's hash once (`RenderDesc::aim_texture_hashes`), orthographic triangles' too whatever `aim_texture_shapes` lists. |
 | `dbg_old_clock` | A New 3DS at the Old 3DS clock (268 MHz, no L2), applied at start. |
-| `dbg_cores` | The two-core layouts an Old 3DS has, on a New 3DS: 1 the game on core 1, 2 on core 0, 3 on core 0 with the lists read there too (read at start). |
+| `dbg_cores` | The two-core layouts an Old 3DS has, on a New 3DS: 1 the game on core 1, 2 on core 0 (read at start). |
 | `dbg_slow_gfx_ms`, `dbg_slow_audio_ms` | Pads every display list and audio task by that much, to mimic a slower console in the emulator. |
 | `dbg_audio_rsp` | Runs the recompiled audio microcode instead of the interpreter. |
 | `dbg_preempt_audio_ms` | High priority audio's threshold (default 25): an event preempts the game's code while the audio queued holds less than this many ms; 1000 preempts at every event. The stats line's `preempt N/s held M/s` counts the gate's answers. |
@@ -1464,9 +1538,9 @@ library's keys:
 | `frame_cap` | 0; the games 2, which an Old 3DS turns into `old3ds_frame_cap` | Game | the gfx thread |
 | `hud_on_bottom` | 1: the game's marked HUD on the touch screen; 0: on the top screen. With `RenderDesc::hud_on_bottom_supported` only | Game (HUD: Top screen, Touch screen) | `screen_bottom_update`, `recomp3ds::hud_on_bottom` |
 | `log_level` | 1 on a New 3DS, 0 on an Old | Game (Log level: Warnings, Summary, Full) | `log_set_level` |
-| `dbg_capture` | 0: a SELECT hold saves a screenshot; 1: a frame capture (`gfx_task.bin`) | Game (Hold SELECT: Screenshot, Debug Capture) | the SELECT hold in `recomp3ds_run.cpp` |
+| `dbg_capture` | 0: a SELECT hold saves a screenshot; 1: a frame capture (`gfx_task.bin`); 2: two in a row (`gfx_task.bin`, `gfx_task1.bin`) | Game (Hold SELECT: Screenshot, Debug Capture, Capture pair) | the SELECT hold in `recomp3ds_run.cpp` |
 | `dbg_old_clock` | 0 | none, New 3DS only | `set_cpu_speed` (1 runs at the Old 3DS clock) |
-| `dbg_cores` | 0 (Auto) | none, read at start | the core layout (1 two cores with the game on core 1, 2 on core 0, 3 on core 0 with the lists read there) |
+| `dbg_cores` | 0 (Auto) | none, read at start | the core layout (1 two cores with the game on core 1, 2 on core 0) |
 | `rom_stream` | 0 (the game's choice: `GameDesc::rom_new3ds` / `rom_old3ds`) | none, read at start | the ROM stream |
 | `dbg_rows` | 0 | none | the touch screen's stats rows |
 | `dbg_*` | 0 | none, read at start | the table above |
@@ -1476,6 +1550,10 @@ library's keys:
 | `game_mode` | none | the picker at start | the game-mode picker |
 
 A game's own rows (`GameDesc::menu_options`) are saved the same way.
+`MenuOption::min_on`, with `zero_text`, makes a row "Off" and then a
+minimum: a step up from 0 goes to it, a step down below it back to 0, and a
+value between from settings.ini is raised to it (Banjo-Tooie's Draw distance
+from 50% and Level cut-off from 3000).
 `MenuOption::new3ds_only` keeps one off an Old 3DS's menu (settings.ini
 only there), as the C-Stick's own rows: a game's analog camera, which reads
 the C-Stick, and its speed (DK64's Analog speed). DK64's Camera row also
