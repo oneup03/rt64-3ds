@@ -914,9 +914,10 @@ public:
                         (float)prof_[0] * 1000.0f / SYSCLOCK_ARM11 / fpw, (float)prof_[1] * 1000.0f / SYSCLOCK_ARM11 / fpw,
                         (float)prof_[2] * 1000.0f / SYSCLOCK_ARM11 / fpw, (float)prof_[4] * 1000.0f / SYSCLOCK_ARM11 / fpw,
                         (float)prof_[3] * 1000.0f / SYSCLOCK_ARM11 / fpw);
-                fprintf(stderr, "rt64-3ds: frame %u: %u draws %u verts, interp %.1f ms replay %.1f ms (gpu wait %.1f, end %.1f, depth %.1f), tex live %u (%u KB, %u in VRAM, %u mipmapped) %u uploads/frame, linear free %u KB, unknown ops %u ex %u, tev fallbacks %d, cimg %06x w%u, snapshots %u, lod branches %u/%u, culldl %u/%u, lost %u vtx %u tri %u vbo\n",
+                fprintf(stderr, "rt64-3ds: frame %u: %u draws %u verts, interp %.1f ms replay %.1f ms (gpu wait %.1f, end %.1f, depth %.1f), tex live %u (%u KB, %u in VRAM, %u mipmapped) %u uploads/frame, linear free %u KB, VRAM free %u KB (%u kept free, %u textures refused), unknown ops %u ex %u, tev fallbacks %d, cimg %06x w%u, snapshots %u, lod branches %u/%u, culldl %u/%u, lost %u vtx %u tri %u vbo\n",
                         frames_, (unsigned)last_draws_, (unsigned)last_verts_, g_stats.gfx_ms, g_stats.replay_ms, wait_ms_, end_ms_, depth_ms_, textures_.live(), textures_.bytes() / 1024, textures_.vram_bytes() / 1024, textures_.mipmapped(), last_uploads_,
-                        (unsigned)(linearSpaceFree() / 1024), is.unknown, is.ex_unknown, g_stats.combiner_fallbacks, frame_.color_image, frame_.color_width, snapshots_,
+                        (unsigned)(linearSpaceFree() / 1024), (unsigned)(vramSpaceFree() / 1024), (unsigned)(textures_.vram_reserve() / 1024), (unsigned)textures_.take_vram_refused(),
+                        is.unknown, is.ex_unknown, g_stats.combiner_fallbacks, frame_.color_image, frame_.color_width, snapshots_,
                         is.branch_z_taken, is.branch_z_taken + is.branch_z_not, is.cull_dl_culled, is.cull_dl,
                         is.verts_lost_load, is.tris_lost_index, is.tris_lost_vbo);
                 {
@@ -1329,14 +1330,23 @@ private:
         // Textures in VRAM (TextureCache::set_vram).
         {
             const bool vram = true;
-            // Off-screen images' targets (colour and 24-bit depth) are the VRAM
-            // made later, on demand: render_to_texture (Banjo's jiggy
-            // transition, 512x256: 1 MB) and sample_drawn_frame (Goemon's menu
-            // rims, 256x256: 512 KB). Everything else is made at start.
+            // Off-screen images' targets are the VRAM made later, on demand
+            // (with the snapshot textures after the first): RGBA8 colour and
+            // depth in the eyes' format (rtt_depth_), 6 bytes a pixel at
+            // D16, 8 at D24S8. The reserve is room for them all, and what
+            // they hold comes off it as they are made (report_vram_held):
+            // with render_to_texture 1.5 MB (Banjo's 512x256 jiggy transition
+            // and a 256x256 at D24S8; at D16 Tooie's 512x256 and two 256x256
+            // exactly), with sample_drawn_frame 640 KB (Goemon's 256x256 menu
+            // rims). Everything else is made at start.
             const rt64_3ds::RenderDesc& rd = rt64_3ds::render_desc();
-            const uint32_t reserve = rd.render_to_texture ? 1536u * 1024 : rd.sample_drawn_frame ? 640u * 1024 : 128u * 1024;
+            rtt_depth_ = rd.eye_depth16 ? GPU_RB_DEPTH16 : GPU_RB_DEPTH24_STENCIL8;
+            const uint32_t least = rt64_3ds::TextureCache::kVramFloor;
+            const uint32_t reserve = rd.render_to_texture ? 1536u * 1024 : rd.sample_drawn_frame ? 640u * 1024 : least;
             textures_.set_vram(vram, reserve);
-            fprintf(stderr, "rt64-3ds: textures in %s, %u KB kept free\n", vram ? "VRAM (as room allows)" : "the linear heap", (unsigned)(reserve / 1024));
+            fprintf(stderr, "rt64-3ds: textures in %s, %u KB kept free (less what render targets made later hold, at least %u KB; their depth %s)\n",
+                    vram ? "VRAM (as room allows)" : "the linear heap", (unsigned)(reserve / 1024), (unsigned)(least / 1024),
+                    rd.eye_depth16 ? "16-bit" : "24-bit + stencil");
         }
         // "Drawn" as soon as the list is read (RenderDesc::early_drawn).
         early_drawn_ = rt64_3ds::render_desc().early_drawn;
@@ -1460,8 +1470,10 @@ private:
             // RenderDesc::sample_drawn_frame: the copy of an eye's frame drawn
             // so far, as a render target with its own depth buffer. It holds
             // the eye's 240x400 where the snapshot would (kFrameRowOffset).
+            // Its depth as the eye's (rtt_depth_): it is drawn with the
+            // eye's own draws and depth tests.
             if (C3D_TexInitVRAM(&frame_tex_, 256, 512, GPU_RGBA8)) {
-                frame_rt_ = C3D_RenderTargetCreateFromTex(&frame_tex_, GPU_TEXFACE_2D, 0, GPU_RB_DEPTH24_STENCIL8);
+                frame_rt_ = C3D_RenderTargetCreateFromTex(&frame_tex_, GPU_TEXFACE_2D, 0, rtt_depth_);
                 if (frame_rt_ == nullptr) C3D_TexDelete(&frame_tex_);
             }
             if (frame_rt_ != nullptr) {
@@ -2894,7 +2906,12 @@ private:
         }
         C3D_TexSetFilter(&snapshot_[slot], GPU_LINEAR, GPU_LINEAR);
         C3D_TexSetWrap(&snapshot_[slot], GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
-        if (slot != 0) fprintf(stderr, "rt64-3ds: snapshot texture %d made (%s)\n", slot, snapshot_[slot].data != nullptr ? "ok" : "none");
+        if (slot != 0) {
+            // Made on demand: its VRAM comes off the texture cache's reserve.
+            report_vram_held();
+            fprintf(stderr, "rt64-3ds: snapshot texture %d made (%s, in %s; VRAM free %u KB)\n", slot, snapshot_[slot].data != nullptr ? "ok" : "none",
+                    (uintptr_t)snapshot_[slot].data - OS_VRAM_VADDR < OS_VRAM_SIZE ? "VRAM" : "linear memory", (unsigned)(vramSpaceFree() / 1024));
+        }
         return true;
     }
 
@@ -4291,30 +4308,39 @@ public:
         uint16_t w = 0, h = 0;
         C3D_Mtx proj{};
         uint32_t clear_frame = ~0u;
+        uint32_t bytes = 0;                      // its VRAM, colour and depth
     };
     RttTarget rtt_[rt64_3ds::kMaxRtt];
     uint32_t rtt_room_frame_ = ~0u - 8;          // the texture cache last gave VRAM back for a target
     uint32_t rtt_no_vram_ = 0;                   // targets refused for VRAM, for the log's first lines
     int cur_target_ = -1;                        // the RTT slot drawn into, -1 = the eye
+    // The off-screen targets' depth (and the frame copy's): the eyes'
+    // format. Their draws set depth tests and writes from the game's modes
+    // as the eyes' do (apply_state), so a target needs one; nothing uses
+    // stencil, and nothing reads their depth back.
+    GPU_DEPTHBUF rtt_depth_ = GPU_RB_DEPTH24_STENCIL8;
     RttTarget* ensure_rtt(int i) {
         const rt64_3ds::RttImage& img = frame_.rtts[i];
         RttTarget& t = rtt_[i];
         if (t.rt == nullptr || t.w != img.pot_w || t.h != img.pot_h) {
             // Deleting a render target inside a frame is a citro3d PANIC (and
             // the GPU may still read it): retire it until the next frame start.
-            if (t.rt != nullptr) { retired_rtt_.push_back({ t.rt, t.tex }); t.rt = nullptr; }
+            // Its VRAM stays held until then.
+            if (t.rt != nullptr) { retired_rtt_.push_back({ t.rt, t.tex, t.bytes }); t.rt = nullptr; t.bytes = 0; }
+            report_vram_held();
             if (img.pot_w == 0 || img.pot_h == 0) return nullptr;
             // Short of VRAM (textures took it): the texture cache gives some
-            // back (free three frames on) and keeps it free; again every four
-            // frames the target still fails.
-            const uint32_t need = (uint32_t)img.pot_w * img.pot_h * 8;   // RGBA8 + D24S8
+            // back (free three frames on) and keeps it free until the target
+            // is made; again every four frames the target still fails.
+            const uint32_t need = C3D_CalcColorBufSize(img.pot_w, img.pot_h, GPU_RB_RGBA8) + C3D_CalcDepthBufSize(img.pot_w, img.pot_h, rtt_depth_);
             if (!C3D_TexInitVRAM(&t.tex, img.pot_w, img.pot_h, GPU_RGBA8)) {
                 if (frames_ - rtt_room_frame_ >= 4) { textures_.make_vram_room(need); rtt_room_frame_ = frames_; }
                 if (++rtt_no_vram_ <= 5 || (rtt_no_vram_ & 255) == 0)
-                    fprintf(stderr, "rt64-3ds: no VRAM for a %ux%u render texture (%u times)\n", (unsigned)img.pot_w, (unsigned)img.pot_h, (unsigned)rtt_no_vram_);
+                    fprintf(stderr, "rt64-3ds: no VRAM for a %ux%u render texture (%u times; %u KB wanted, VRAM free %u KB)\n", (unsigned)img.pot_w, (unsigned)img.pot_h,
+                            (unsigned)rtt_no_vram_, (unsigned)(need / 1024), (unsigned)(vramSpaceFree() / 1024));
                 return nullptr;
             }
-            t.rt = C3D_RenderTargetCreateFromTex(&t.tex, GPU_TEXFACE_2D, 0, GPU_RB_DEPTH24_STENCIL8);
+            t.rt = C3D_RenderTargetCreateFromTex(&t.tex, GPU_TEXFACE_2D, 0, rtt_depth_);
             if (t.rt == nullptr) {
                 C3D_TexDelete(&t.tex);
                 if (frames_ - rtt_room_frame_ >= 4) { textures_.make_vram_room(need); rtt_room_frame_ = frames_; }
@@ -4322,14 +4348,17 @@ public:
                 return nullptr;
             }
             t.w = img.pot_w; t.h = img.pot_h;
+            t.bytes = t.tex.size + C3D_CalcDepthBufSize(t.tex.width, t.tex.height, rtt_depth_);
+            report_vram_held();
             C3D_TexSetFilter(&t.tex, GPU_LINEAR, GPU_LINEAR);
             C3D_TexSetWrap(&t.tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
             // N64 image pixels, y down: the image's top row lands at the
             // texture's top (t = 1), where the interpreter's texel
             // coordinates count from (pot_h - y).
             Mtx_Ortho(&t.proj, 0.0f, (float)t.w, (float)t.h, 0.0f, 0.0f, 1.0f, true);
-            fprintf(stderr, "rt64-3ds: render texture %d for image %06x (%u wide): %ux%u (frame %u)\n", i, img.addr & 0xFFFFFF,
-                    (unsigned)img.width, (unsigned)t.w, (unsigned)t.h, frames_);
+            fprintf(stderr, "rt64-3ds: render texture %d for image %06x (%u wide): %ux%u (frame %u), %u KB with %s depth (VRAM free %u KB, textures keep %u KB free)\n", i,
+                    img.addr & 0xFFFFFF, (unsigned)img.width, (unsigned)t.w, (unsigned)t.h, frames_, (unsigned)(t.bytes / 1024),
+                    rtt_depth_ == GPU_RB_DEPTH16 ? "16-bit" : "24-bit", (unsigned)(vramSpaceFree() / 1024), (unsigned)(textures_.vram_reserve() / 1024));
         }
         if (t.clear_frame != frames_) {
             static int logged = 0;
@@ -4341,13 +4370,30 @@ public:
         }
         return &t;
     }
-    struct RetiredRtt { C3D_RenderTarget* rt; C3D_Tex tex; };
+    struct RetiredRtt { C3D_RenderTarget* rt; C3D_Tex tex; uint32_t bytes; };
     std::vector<RetiredRtt> retired_rtt_;
     // Out of the frame, just before C3D_FrameBegin (which would wait for the
     // GPU anyway): render targets ensure_rtt replaced.
     void retire_rtt_targets() {
+        if (retired_rtt_.empty()) return;
         for (RetiredRtt& r : retired_rtt_) { C3D_RenderTargetDelete(r.rt); C3D_TexDelete(&r.tex); }
         retired_rtt_.clear();
+        report_vram_held();
+    }
+    // The VRAM taken on demand, held now (TextureCache::set_vram_held: it
+    // comes off the room the cache keeps for it): the off-screen images'
+    // targets, those replaced until retire_rtt_targets frees them, and the
+    // snapshot textures after the first (init_snapshot_tex). The gfx
+    // thread's, as the texture cache is during a replay; a reader thread
+    // only reads it while this thread waits for it.
+    void report_vram_held() {
+        uint32_t held = 0;
+        for (const RttTarget& t : rtt_) if (t.rt != nullptr) held += t.bytes;
+        for (const RetiredRtt& r : retired_rtt_) held += r.bytes;
+        for (int s = 1; s < rt64_3ds::kMaxSnapshots; s++) {
+            if ((uintptr_t)snapshot_[s].data - OS_VRAM_VADDR < OS_VRAM_SIZE) held += snapshot_[s].size;
+        }
+        textures_.set_vram_held(held);
     }
 
     // RenderDesc::sample_drawn_frame: a copy of the eye's frame as drawn so

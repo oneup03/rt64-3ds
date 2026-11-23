@@ -637,21 +637,46 @@ case for it: GPU-bound with 3D on at 9.6 ms an eye against 4.3-6.5 elsewhere
 for the same fill (5 screens an eye), so the cost was per fragment, the
 texture reads from FCRAM; textures in VRAM took it from 30 to 60.
 
-VRAM is kept free for render targets made later, on demand (colour plus
-24-bit depth): 1.5 MB with `render_to_texture` (Banjo's 512x256 jiggy
-transition), 640 KB with `sample_drawn_frame` (Goemon's 256x256 menu rims,
-which failed 2632 times at the earlier 128 KB), 128 KB otherwise (every
-other target is made at start). A target that still finds no VRAM has the
-texture cache give some back (`make_vram_room`: textures leave VRAM least
-recently used first, freed three frames on), and raises the amount kept free
-to that target plus 128 KB; it tries again every four frames while it fails.
-A target bigger than VRAM's free space and all its textures together (Dinosaur
-Planet's 640x480 front end asks for 1024x512, 4 MB with depth) changes
-nothing: it raised the amount kept free for the rest of the session, and
-no texture went to VRAM in gameplay after it.
+A reserve of VRAM is kept for what is made later, on demand: the
+off-screen images' render targets and the snapshot textures after the
+first. It is 1.5 MB with `render_to_texture`, 640 KB with
+`sample_drawn_frame` (Goemon's 256x256 menu rims, which failed 2632 times
+at the earlier 128 KB), and 128 KB otherwise (every other target is made at
+start). A target is RGBA8 colour plus depth in the eyes' format: 6 bytes a
+pixel with `eye_depth16`, 8 without. So 1.5 MB holds a 512x256 and a
+256x256 target at 24-bit depth (Banjo's jiggy transition), or a 512x256 and
+two 256x256 at 16-bit (Tooie's three). What those targets and snapshots hold
+comes off the reserve as they are made (`TextureCache::set_vram_held`); a
+replaced target counts until it is freed at the next frame start. Textures
+leave free whatever is left of it, never less than 128 KB. Before, the
+reserve stayed whole on top of the targets: on a New 3DS, Tooie kept 1.5 MB
+free beside its first 512x256 target (1 MB with 24-bit depth), so textures
+had 147 KB of the 2.7 MB left after the eyes, and none once two 256x256
+targets came. Now that target is 768 KB and 768 KB is kept beside it, so
+textures have 1.1 MB; with all three targets, 1 MB.
+
+A target that still finds no VRAM has the texture cache give some back
+(`make_vram_room`: textures leave VRAM least recently used first, freed
+three frames on). The reserve grows to that target on top of what is held,
+plus 128 KB, so once it is made, textures are back to the floor. It tries
+again every four frames while it fails. Room that is not all held for 600
+lists goes back to the textures: a target replaced by a smaller one would
+otherwise keep the difference for good. A game that swaps one image
+between two sizes holds both in the frame of each swap, so its room stays.
+A target bigger than VRAM's free space and all its textures together
+(Dinosaur Planet's 640x480 front end asks for 1024x512, 4 MB with 24-bit
+depth) changes nothing; it used to raise the amount kept free for the rest
+of the session, and no texture went to VRAM in gameplay after it.
+Nothing frees a target whose image is no longer drawn, though: only a new
+size in its slot replaces it.
+
 When VRAM is short, textures unused for 30 frames make way (retired), and
 others stay linear. The frame line's `tex live N (K KB, V in VRAM, M
-mipmapped)` gives the split. The cache keeps up to 320 textures or 8 MB; it
+mipmapped)` gives the split, and `VRAM free F KB (R kept free, T textures
+refused)` the room: R is what textures leave free now, T the textures
+refused VRAM for want of room since the last frame line. The render
+texture lines give each target's size and what textures keep free after
+it. The cache keeps up to 320 textures or 8 MB; it
 also gives back the ones unused for two frames whenever a texture found no
 linear memory or less than 512 KB is left: Dinosaur Planet's mods build,
 with 5.4 MB of linear memory left for textures and none of them in VRAM

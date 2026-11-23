@@ -62,9 +62,23 @@ public:
     // Textures in VRAM, where the GPU reads them faster than from the
     // linear heap: decoded there as ever, then copied by the GPU. A texture
     // goes over when its copy is queued (upload_pending), as room allows
-    // (reserve: VRAM left for render targets made later; textures unused
-    // for a while make way); until then it is read where it is.
+    // (reserve: VRAM for what is made later, on demand, which set_vram_held
+    // counts as it is made; textures unused for a while make way); until
+    // then it is read where it is.
     void set_vram(bool on, uint32_t reserve);
+    // The least VRAM textures leave free, whatever the reserve.
+    static constexpr uint32_t kVramFloor = 128u * 1024;
+    // The VRAM held now by what the reserve is for (render targets made on
+    // demand, replaced ones until they are freed, snapshot textures after
+    // the first). It comes off the reserve: textures leave free
+    // vram_reserve() = max(kVramFloor, reserve - held), the reserve being
+    // make_vram_room's room where that is larger. All three on the thread
+    // that uses the cache (a reader's lookups run while it waits).
+    void set_vram_held(uint32_t bytes);
+    uint32_t vram_reserve() const;
+    // Textures refused VRAM for want of room since the last call, each
+    // counted once (the frame line).
+    uint32_t take_vram_refused();
     // On the gfx thread, out of a frame of citro3d's (before C3D_FrameBegin):
     // runs a few of the waiting copies (C3D_SyncTextureCopy, each on a queue
     // of its own: a frame's GX queue takes 32 entries, and the frames that
@@ -72,9 +86,12 @@ public:
     // those run at the last call (a frame has begun since: the GPU is done
     // with them, and with what was recorded reading them).
     void upload_pending();
-    // A render target could not be made for want of VRAM: keep `bytes` more
-    // free from now on, and retire textures in VRAM, least recently used
-    // first, to give it back (freed three frames on, as any retired texture).
+    // A render target could not be made for want of VRAM: the reserve grows
+    // to room for `bytes` on top of what is held now, and textures in VRAM
+    // leave, least recently used first, to give it back (freed three frames
+    // on, as any retired texture). Once the target is made it holds that
+    // room (set_vram_held), so textures are back to the floor; room that
+    // nothing has held for kGrownFrames lists goes back to the textures.
     void make_vram_room(uint32_t bytes);
     uint32_t vram_bytes() const { return vram_bytes_; }
 
@@ -84,6 +101,7 @@ private:
     const uint8_t* rdram_;
     uint32_t uploads_ = 0, live_ = 0, bytes_ = 0, vram_bytes_ = 0;
     void to_vram(uint64_t key, struct Entry& e);
+    void refused(struct Entry& e);
     void sweep_vram();
     // Decodes `d` (its texels read from `src`, laid out as RDRAM) into a new
     // entry under `key`, with its content and band hashes (8).

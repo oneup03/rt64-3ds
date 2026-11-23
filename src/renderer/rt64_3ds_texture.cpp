@@ -39,12 +39,17 @@ struct Entry {
     uint8_t next_band = 0;
     bool vram = false;          // tex.data is in VRAM
     bool vram_pending = false;  // a copy to VRAM waits for upload_pending
+    uint32_t refused_window = 0;    // take_vram_refused's window it was last counted in
 };
 
 namespace {
 
 // TextureCache::set_vram: how many copies go a frame.
 constexpr size_t kMaxUploadsPerFrame = 8;
+// make_vram_room's room, kept while nothing holds it for this many lists (a
+// game that goes back to the target it was made for within that time finds
+// it still there).
+constexpr uint32_t kGrownFrames = 600;
 
 inline uint8_t rb(const uint8_t* rdram, uint32_t a) { return rdram[(a & rt64_3ds::kRdramMask) ^ 3]; }
 inline uint16_t rh(const uint8_t* rdram, uint32_t a) { return *(const uint16_t*)(rdram + ((a & 0xFFFFFE) ^ 2)); }
@@ -136,6 +141,10 @@ struct TextureCache::Impl {
     struct Upload { uint64_t key; void* src; void* dst; uint32_t bytes; };
     bool vram = false;
     uint32_t vram_reserve = 0;
+    uint32_t vram_held = 0;         // set_vram_held
+    uint32_t vram_grown = 0;        // make_vram_room's room (held and to come), 0 for none
+    uint32_t grown_frame = 0;       // ... last asked for or wholly held
+    uint32_t refuse_window = 1, refused_count = 0;   // take_vram_refused
     std::vector<Upload> pending;
     std::vector<void*> queued_src;
     uint32_t swept_frame = ~0u;
@@ -476,6 +485,20 @@ void TextureCache::end_frame() {
             else ++it;
         }
     }
+    // make_vram_room's room goes once nothing has held it for a while: a
+    // target that needed it replaced by a smaller one (Dinosaur Planet's
+    // 640x480 front end, then 320x240 play) would otherwise keep the
+    // difference from the textures for good. A game that swaps between two
+    // sizes holds it all in the frame of each swap (the old target is freed
+    // at the next frame start), so it stays.
+    if (impl_->vram_grown <= impl_->vram_reserve) impl_->vram_grown = 0;   // nothing beyond the reserve
+    else if (impl_->vram_held + kVramFloor >= impl_->vram_grown) impl_->grown_frame = impl_->frame;
+    else if (impl_->frame - impl_->grown_frame > kGrownFrames) {
+        const uint32_t was = vram_reserve();
+        impl_->vram_grown = 0;
+        fprintf(stderr, "rt64-3ds: VRAM kept for a render target, not all held for %u lists, goes back: textures keep %u KB free, not %u\n",
+                (unsigned)kGrownFrames, (unsigned)(vram_reserve() / 1024), (unsigned)(was / 1024));
+    }
 }
 
 uint32_t TextureCache::mipmapped() const {
@@ -486,13 +509,37 @@ uint32_t TextureCache::mipmapped() const {
 
 void TextureCache::set_vram(bool on, uint32_t reserve) { impl_->vram = on; impl_->vram_reserve = reserve; }
 
+void TextureCache::set_vram_held(uint32_t bytes) { impl_->vram_held = bytes; }
+
+// The reserve (or make_vram_room's room, if larger) is for VRAM taken on
+// demand, held or still to come: what is held comes off it. Tooie kept
+// its 1.5 MB free on top of its 1 MB render target, and the textures had
+// 147 KB of VRAM, then none once two more targets came.
+uint32_t TextureCache::vram_reserve() const {
+    const uint32_t room = std::max(impl_->vram_reserve, impl_->vram_grown);
+    return room > impl_->vram_held + kVramFloor ? room - impl_->vram_held : kVramFloor;
+}
+
+uint32_t TextureCache::take_vram_refused() {
+    const uint32_t n = impl_->refused_count;
+    impl_->refused_count = 0;
+    if (++impl_->refuse_window == 0) impl_->refuse_window = 1;
+    return n;
+}
+
+void TextureCache::refused(Entry& e) {
+    if (e.refused_window == impl_->refuse_window) return;
+    e.refused_window = impl_->refuse_window;
+    impl_->refused_count++;
+}
+
 // A texture's copy to VRAM, for the next upload_pending (texels stay where
 // they are until it is queued). Short of room: textures in VRAM unused for
 // a second make way (retired: freed three frames on), for a later turn.
 void TextureCache::to_vram(uint64_t key, Entry& e) {
-    if (vramSpaceFree() < impl_->vram_reserve + e.bytes) { sweep_vram(); return; }
+    if (vramSpaceFree() < vram_reserve() + e.bytes) { refused(e); sweep_vram(); return; }
     void* dst = vramAlloc(e.bytes);
-    if (dst == nullptr) return;
+    if (dst == nullptr) { refused(e); return; }
     impl_->pending.push_back(Impl::Upload{ key, e.tex.data, dst, e.bytes });
     e.vram_pending = true;
 }
@@ -527,7 +574,14 @@ void TextureCache::make_vram_room(uint32_t bytes) {
         }
         return;
     }
-    if (impl_->vram_reserve < bytes + 128u * 1024) impl_->vram_reserve = bytes + 128u * 1024;
+    // Room for it on top of what is held now, a replaced target included
+    // (it is freed at the next frame start, but a game swapping between two
+    // sizes needs both at each swap). Made, it holds that room and textures
+    // are back to the floor (vram_reserve); end_frame lets go of room
+    // nothing holds for kGrownFrames lists.
+    const uint32_t want = impl_->vram_held + bytes + kVramFloor;
+    if (impl_->vram_grown < want) impl_->vram_grown = want;
+    impl_->grown_frame = impl_->frame;
     std::vector<std::pair<uint32_t, uint64_t>> old;     // last use, key
     for (const auto& [key, e] : impl_->map) {
         if (e.vram) old.push_back({ e.last_frame, key });    // retired textures live 3 frames on
@@ -546,8 +600,9 @@ void TextureCache::make_vram_room(uint32_t bytes) {
         live_--;
         impl_->map.erase(it);
     }
-    fprintf(stderr, "rt64-3ds: VRAM for a render target: %u KB of textures leave VRAM, %u KB kept free from now on\n",
-            (unsigned)(freed / 1024), (unsigned)(impl_->vram_reserve / 1024));
+    fprintf(stderr, "rt64-3ds: VRAM for a render target: %u KB of textures leave VRAM, %u KB kept free until it is made (%u KB held, %u KB of room in all)\n",
+            (unsigned)(freed / 1024), (unsigned)(vram_reserve() / 1024), (unsigned)(impl_->vram_held / 1024),
+            (unsigned)(std::max(impl_->vram_reserve, impl_->vram_grown) / 1024));
 }
 
 void TextureCache::upload_pending() {
