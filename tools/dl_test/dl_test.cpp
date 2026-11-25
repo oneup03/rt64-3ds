@@ -198,9 +198,9 @@ int main(int argc, char** argv) {
         uint32_t tris = 0;
         const bool ok = interp.run_inbetween(task.t.data_ptr, between, &tris);
         auto t2 = std::chrono::steady_clock::now();
-        printf("interpolation: %u transforms (%u matched, %u interpolated, %u with vertices), %u projections (%u matched, %u interpolated), %u tile entries (%u interpolated), camera cut %d; "
+        printf("interpolation: %u transforms (%u matched, %u interpolated, %u with vertices, %u reordered), %u projections (%u matched, %u interpolated), %u tile entries (%u interpolated), camera cut %d; "
                "match %.3f ms, in-between run %.3f ms; followed %d, %zu draws %zu verts (frame: %zu draws %zu verts)\n",
-               mr.xf, mr.xf_matched, mr.xf_interp, mr.vert_entries, mr.pj, mr.pj_matched, mr.pj_interp, mr.tiles, mr.tiles_interp, (int)mr.camera_cut,
+               mr.xf, mr.xf_matched, mr.xf_interp, mr.vert_entries, mr.xf_vert_reordered, mr.pj, mr.pj_matched, mr.pj_interp, mr.tiles, mr.tiles_interp, (int)mr.camera_cut,
                std::chrono::duration<double, std::milli>(t1 - t0).count(), std::chrono::duration<double, std::milli>(t2 - t1).count(),
                (int)ok, between.draws.size(), between.verts.size(), frame.draws.size(), frame.verts.size());
         float worst = 0.0f;

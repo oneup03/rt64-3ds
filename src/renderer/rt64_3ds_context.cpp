@@ -857,7 +857,7 @@ public:
                          "rt64-3ds:   frame interpolation timing: waits for the screen %.1f ms per list, gfx thread %.1f ms per list (max %.1f; reading it %.1f, max %.1f), lists waited %.1f ms for the one before (max %.1f), "
                          "pair %.1f ms (expected %.1f); first in-betweens matched and built on core 1 %u (%.1f ms each, %.1f of it waited for here); "
                          "halves built on core 3 %u (%.1f ms each, %.1f of it waited for)\n"
-                         "rt64-3ds:   frame interpolation last match: transforms %u/%u/%u (vertices %u), projections %u/%u/%u (%u of them reloads sharing a partner), tiles %u/%u",
+                         "rt64-3ds:   frame interpolation last match: transforms %u/%u/%u (vertices %u, %u reordered), projections %u/%u/%u (%u of them reloads sharing a partner), tiles %u/%u",
                          interp_mode_ ? "on" : "off", presented_, inb_drawn_, (float)(acc_inb_interp_) * per_inb, (float)acc_inb_replay_ * per_inb,
                          inb_missed, inb_late_, inb_late_resync_,
                          early_drawn_ ? "waited too long for the one before" : "arrived while the last one was still drawn",
@@ -869,7 +869,7 @@ public:
                          builds_, builds_ ? (float)build_ticks_ * ms / (float)builds_ : 0.0f, builds_ ? (float)acc_build_wait_ * ms / (float)builds_ : 0.0f,
                          helper_.jobs, helper_.jobs ? (float)helper_.run_ticks * ms / (float)helper_.jobs : 0.0f,
                          helper_.jobs ? (float)helper_.wait_ticks * ms / (float)helper_.jobs : 0.0f,
-                         last_match_.xf, last_match_.xf_matched, last_match_.xf_interp, last_match_.vert_entries,
+                         last_match_.xf, last_match_.xf_matched, last_match_.xf_interp, last_match_.vert_entries, last_match_.xf_vert_reordered,
                          last_match_.pj, last_match_.pj_matched, last_match_.pj_interp, last_match_.pj_shared, last_match_.tiles, last_match_.tiles_interp);
                 presented_ = inb_drawn_ = inb_late_ = inb_budget_ = inb_unsafe_ = inb_unrelated_ = inb_cut_ = inb_nothing_ = inb_diverged_ = 0;
                 inb_late_resync_ = probes_ = 0;

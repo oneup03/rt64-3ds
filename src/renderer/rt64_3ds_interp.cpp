@@ -515,9 +515,32 @@ MatchResult match(const FrameLog& prev, FrameLog& cur, float w, bool (*world)(ui
             const int16_t* a = &cur.vdata[(size_t)e.vfirst * 5];
             const int16_t* b = &prev.vdata[(size_t)p.vfirst * 5];
             bool pos_same = true, tc_same = true;
-            for (uint32_t v = 0; v < e.vcount && (pos_same || tc_same); v++) {
-                if (a[v * 5] != b[v * 5] || a[v * 5 + 1] != b[v * 5 + 1] || a[v * 5 + 2] != b[v * 5 + 2]) pos_same = false;
+            // The vertices' extent this frame and the longest move of one
+            // (object units, per axis): a move past a quarter of the extent
+            // is not a vertex moving but another vertex in its place. DK64
+            // builds its water and lava from the grid cells it finds in
+            // view, packed in order, so as the camera moves a row leaves one
+            // side and another enters the other: as many vertices, for other
+            // points, and the in-between tore the surface apart for a frame.
+            // (RT64 checks only the count, as the desktop's water list is
+            // the same every frame.) Animation moves a vertex a little in a
+            // frame.
+            int lo[3] = { 32767, 32767, 32767 }, hi[3] = { -32768, -32768, -32768 };
+            int moved = 0;
+            for (uint32_t v = 0; v < e.vcount; v++) {
+                for (int k = 0; k < 3; k++) {
+                    const int c = a[v * 5 + k], d = std::abs(c - (int)b[v * 5 + k]);
+                    if (c < lo[k]) lo[k] = c;
+                    if (c > hi[k]) hi[k] = c;
+                    if (d > moved) moved = d;
+                }
                 if (a[v * 5 + 3] != b[v * 5 + 3] || a[v * 5 + 4] != b[v * 5 + 4]) tc_same = false;
+            }
+            pos_same = moved == 0;
+            const int extent = std::max({ hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2] });
+            if (moved * 4 > extent && moved > 0) {
+                res.xf_vert_reordered++;
+                pos_same = tc_same = true;      // neither interpolated
             }
             e.vpos = g.vert != kSkip && !pos_same;
             e.vtc = g.tc != kSkip && (g.tc != kAuto || pos_same) && !tc_same;

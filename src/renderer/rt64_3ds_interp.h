@@ -145,6 +145,7 @@ struct MatchResult {
     uint32_t pj = 0, pj_matched = 0, pj_interp = 0;
     uint32_t tiles = 0, tiles_interp = 0;
     uint32_t vert_entries = 0;    // transforms whose vertices are interpolated
+    uint32_t xf_vert_reordered = 0;   // ... left alone: as many vertices, other points (match_xf)
     bool camera_cut = false;      // a world camera jumped (a scene cut)
     // The first cut's evidence, for the log: 1 a jump, 2 a turn; the
     // camera's move this list and the list before (units), the cosine of
