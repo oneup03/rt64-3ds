@@ -15,8 +15,9 @@ namespace rt64_3ds {
 // How a draw is placed in depth for the stereo pair. Mirrors the owner's RT64
 // classification: world geometry gets the full shear + convergence shift,
 // "infinity" draws (skies) only the shear, screen overlays none, HUD draws a
-// fixed screen-relative offset.
-enum class StereoClass : uint8_t { None, World, Infinity, ScreenOverlay, Hud, HudBubble, Rect };
+// fixed screen-relative offset. ViewModel is a first-person model drawn by a
+// camera of its own at a scale of its own (RenderDesc::view_model_conv).
+enum class StereoClass : uint8_t { None, World, Infinity, ScreenOverlay, Hud, HudBubble, Rect, ViewModel };
 // Rect matches texture/fill rectangles drawn while the rule's group id is in
 // force; Any, Perspective and Ortho keep matching triangles only, so existing
 // rule tables are unchanged.
@@ -55,6 +56,28 @@ struct RenderDesc {
     uint32_t hud_id_lo = 0, hud_id_hi = 0;  // perspective draws in this id range are HUD
     uint32_t bubble_id_lo = 0;              // ... and from here up, the "bubble" HUD variant
     float hud_k_ortho = 2.75f, hud_k_bubble = 1.3f, hud_k_persp = 1.35799f;
+    // StereoClass::ViewModel: a first-person model (Banjo-Tooie's Breegull
+    // Blaster: Kazooie in Banjo's hands) drawn after the world by a camera of
+    // its own, whose w is in that camera's units (0.5-1) and not the world's
+    // (8 and up). As world geometry it sat 13 times the background's
+    // separation out of the screen, whatever the convergence. It is shifted
+    // as the world is, x += e * sep * (conv - w), with this convergence in its
+    // own camera's units in place of the frame's: zero parallax at that w,
+    // nearer parts out of the screen, farther ones into it. The depth grid's
+    // blocks under its draws are left out of auto-convergence's statistic,
+    // which read them as the world's nearest object and put the convergence
+    // at the gun (the whole world then at the background's depth).
+    // This is the default of Settings::view_model_conv_tenths, which the
+    // frames use; view_model_row names its 3D page row (none: no row).
+    float view_model_conv = 1.0f;
+    const char* view_model_row = nullptr;
+    // The 3D page's aiming eye row, by this label (nullptr: no row; settings.ini
+    // aim_eye still applies). While the frame aims (a reticle, a view model)
+    // the chosen eye sees the frame as the game drew it, the other taking the
+    // whole of the eyes' difference: a first-person weapon and what it fires
+    // line up with the crosshair there, as in the game, where with both eyes
+    // shifted they line up in neither (Settings::aim_eye).
+    const char* aim_eye_row = nullptr;
     // The game's frame, in N64 pixels (its framebuffer's size: DK64 320x240,
     // Banjo 292x216). It is placed as RT64 places it: see ScreenGeometry.
     uint32_t vi_width = 320, vi_height = 240;
@@ -442,6 +465,14 @@ struct Settings {
     // The crosshair (a draw classify_frame takes for the reticle): 0 at the
     // depth under it (dynamic, the default), 1 at the HUD's depth (hud_depth).
     int crosshair_hud = 0;
+    // A view model's convergence (StereoClass::ViewModel), tenths of its
+    // camera's units: the settings menu starts it at RenderDesc::
+    // view_model_conv, settings.ini over that.
+    int view_model_conv_tenths = 10;
+    // The aiming eye (RenderDesc::aim_eye_row): 0 both (the eyes shifted
+    // either way from the game's view), 1 left, 2 right (that eye unshifted
+    // while the frame aims, the other shifted twice as far).
+    int aim_eye = 0;
     bool auto_convergence = true;
     int comfort_target = 0;           // auto-convergence pop-out budget, thousandths of width (-20..30)
     bool hud_on_bottom = true;        // the HUD row (with RenderDesc::hud_on_bottom_supported): the touch screen
@@ -494,8 +525,9 @@ float scene_convergence();
 void set_aim_textures(bool on);
 bool aim_textures_on();
 
-// The per-eye separation the frames are drawn with (a fraction of the half
-// width at infinity, as StereoFrame::sep), 0 while 3D is off: for a game
+// The shift at infinity of the eye the frames shift furthest (a fraction of
+// the half width, as StereoFrame::sep; twice it with an aiming eye,
+// Settings::aim_eye), 0 while 3D is off: for a game
 // that culls to its own view, the room its sides need for the eyes' shift
 // (Banjo-Tooie widens its view by it). The renderer sets it each frame.
 void set_stereo_separation(float sep);

@@ -32,6 +32,12 @@ struct StereoFrame {
     bool on = false;
     float sep = 0;           // per-eye separation, NDC (fraction of half width) at infinity
     float conv = 0;          // convergence distance, world units (clip w)
+    float view_model_conv = 1; // a view model's convergence, its camera's units (Settings::view_model_conv_tenths)
+    // The aiming eye (Settings::aim_eye), eased in and out over a few frames:
+    // the eyes' shifts are (+1 + eye_bias) for the left and (-1 + eye_bias)
+    // for the right times a draw's (a, b), so -1 leaves the left eye as the
+    // game drew it, +1 the right. 0 (both eyes) unless the frame aims.
+    float eye_bias = 0;
     float hud_offset = 0;    // the eye-independent HUD term before its per-kind scale
     float rect_ndc = 0;      // texture/fill rectangles (eye-independent, NDC)
     float aim_ndc = 0;       // the reticle at the aimed depth (eye-independent, NDC)
@@ -44,7 +50,9 @@ struct StereoFrame {
     bool world_empty = false;
 };
 
-// The (a, b) for one draw and eye (+1 left, -1 right).
+// The (a, b) for one draw and eye (+1 left, -1 right). The GPU multiplies the
+// left eye's by the eye's factor (StereoFrame::eye_bias); every class's
+// shift is odd in the eye, so that is the right eye's for -1.
 void stereo_shift(const StereoFrame& sf, StereoClass cls, const DrawRecord& d, int eye, float* a, float* b);
 
 // DK64's first-person reticle: an untagged, roughly square orthographic quad

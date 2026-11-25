@@ -570,7 +570,7 @@ public:
         if (screen_cull_base_ >= 0.0f) {
             const rt64_3ds::Settings& st = rt64_3ds::settings();
             const float sep_px = (float)st.sep_slider * 0.002f * slider_ * st.slider_gain * rt64_3ds::kPxPerNdc;
-            const float eyes = geo_.scale_x > 0.0f && geo_.w > 0 ? 2.0f * sep_px / (geo_.scale_x * (float)geo_.w) : 0.0f;
+            const float eyes = geo_.scale_x > 0.0f && geo_.w > 0 ? 2.0f * sep_px * aim_eye_reach() / (geo_.scale_x * (float)geo_.w) : 0.0f;
             interp_.set_screen_cull(std::max(screen_cull_base_, eyes));
         }
         else interp_.set_screen_cull(-1.0f);
@@ -583,7 +583,7 @@ public:
             const float sep_px = (float)st.sep_slider * 0.002f * slider_ * st.slider_gain * rt64_3ds::kPxPerNdc;
             const float manual = (float)st.convergence_hundredths * 0.2f;
             const float conv = st.auto_convergence && applied_conv_ > 0.0f ? 1.25f * applied_conv_ : manual;
-            interp_.set_eye_cull(top_r_ != nullptr && slider_ > 0.001f ? sep_px * conv : 0.0f);
+            interp_.set_eye_cull(top_r_ != nullptr && slider_ > 0.001f ? sep_px * conv * aim_eye_reach() : 0.0f);
         }
         // The read, up to "parsed" (on the reader thread when there is one).
         depth_read_early_ = false;
@@ -988,8 +988,9 @@ public:
                     const float fw = (float)(frames_ - frames_at_stereo_ > 0 ? frames_ - frames_at_stereo_ : 1);
                     frames_at_stereo_ = frames_;
                     const rt64_3ds::Settings& st = rt64_3ds::settings();
-                    fprintf(stderr, "rt64-3ds:   stereo draws: world %u infinity %u overlay %u hud %u bubble %u rect %u none %u reticle %u%s\n",
+                    fprintf(stderr, "rt64-3ds:   stereo draws: world %u infinity %u overlay %u hud %u bubble %u rect %u none %u reticle %u view model %u%s\n",
                             class_count_[1], class_count_[2], class_count_[3], class_count_[4], class_count_[5], class_count_[6], class_count_[0], class_count_[7],
+                            class_count_[8],
                             hud_cam_is_world_ ? " (the HUD camera is the world)" : "");
                     if (rt64_3ds::render_desc().primary_world_instance) {
                         // The last frame's candidates for the world: instance, group, records/triangles.
@@ -1004,11 +1005,12 @@ public:
                                 primary_inst_, inst_table_n_, buf, inst_table_n_ > kInstTable ? " ..." : "", hudcam_world_frames_, hudcam_frames_, covering_hud_);
                         covering_hud_ = hudcam_world_frames_ = hudcam_frames_ = 0;
                     }
-                    fprintf(stderr, "rt64-3ds:   stereo %s: slider %.2f sep %d (%.3f) conv %.1f (manual %.1f%s) near %.1f hud %d%s aim %.1f, replay per frame left %.1f right %.1f ms "
+                    fprintf(stderr, "rt64-3ds:   stereo %s: slider %.2f sep %d (%.3f) conv %.1f (manual %.1f%s) near %.1f hud %d%s aim %.1f%s, replay per frame left %.1f right %.1f ms "
                             "(the right eye from the left's commands in %u of %u frames, %u of them with their off-screen images first; %u with a shadow mask)\n",
                             s3d_on_ ? "on" : "off", slider_, st.sep_slider, (float)st.sep_slider * 0.002f * slider_ * st.slider_gain,
                             applied_conv_, (float)st.convergence_hundredths * 0.2f, st.auto_convergence ? ", auto" : "", near_z_, st.hud_depth,
                             rt64_3ds::first_person_scene() ? " first-person" : "", aim_z_,
+                            eye_bias_ < -0.99f ? " (left eye)" : eye_bias_ > 0.99f ? " (right eye)" : "",
                             (float)acc_left_ * 1000.0f / SYSCLOCK_ARM11 / fw, (float)acc_right_ * 1000.0f / SYSCLOCK_ARM11 / fw,
                             eye_replays_, eye_frames_, hoisted_frames_, mask_frames_);
                     acc_left_ = acc_right_ = 0;
@@ -1738,7 +1740,7 @@ private:
         // RenderDesc::shadow_mask_image: this frame's shadow image, drawn in
         // the eyes' alpha (before the vertices go to the GPU: its rectangles
         // are widened).
-        plan_shadow_mask(offscreen_frame);
+        plan_shadow_mask(sfd, offscreen_frame);
         // gEX3DSFog: which draws it fogs, and its colour.
         plan_fog(offscreen_frame);
         // RenderDesc::fill_clear: the frame's leading full-screen fill
@@ -1818,6 +1820,22 @@ private:
         // frame by two rectangles), which recorded both eyes of each of
         // those frames, in-betweens included.
         bool hoist_rtt = false;
+        // An off-screen image drawn into again after a draw onto the eye
+        // sampled it (two shadows through one image when the shadow mask
+        // can't take them): the right eye's samples would read only its
+        // last contents, so its draws are drawn in that pass too.
+        bool rtt_redrawn = false;
+        if (eyes == 2) {
+            bool sampled[rt64_3ds::kMaxRtt] = {};
+            for (const rt64_3ds::DrawRecord& d : frame_.draws) {
+                if (d.rtt >= 0 && d.rtt < rt64_3ds::kMaxRtt && d.rtt != mask_rtt_ && sampled[d.rtt]) { rtt_redrawn = true; break; }
+                if (d.rtt >= 0) continue;
+                for (int t = 0; t < 2; t++) {
+                    const int r = d.tex[t].rtt;
+                    if (d.tex[t].valid && r >= 0 && r < rt64_3ds::kMaxRtt) sampled[r] = true;
+                }
+            }
+        }
         if (eye_replay) {
             int last_into[rt64_3ds::kMaxRtt];
             for (int k = 0; k < rt64_3ds::kMaxRtt; k++) last_into[k] = -1;
@@ -1850,7 +1868,8 @@ private:
             frame_viewport_ = false;
             C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, u_xform_, &proj_);
         }
-        C3D_FVUnifSet(GPU_VERTEX_SHADER, u_eye_, (float)eye, 0.0f, 0.0f, 0.0f);
+        // The eye's factor: its sign, moved by the aiming eye (StereoFrame::eye_bias).
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, u_eye_, (float)eye + sfd.eye_bias, 0.0f, 0.0f, 0.0f);
         if (pass == 1 && left_list != nullptr) {
             // The right eye's target and sign to the GPU, then the left
             // eye's draws again. They leave the GPU as they left it after the
@@ -1889,8 +1908,9 @@ private:
             }
             {
                 // The left eye's shift: the shader multiplies it by the
-                // eye's sign (u_eye_), so a draw's commands are the same for
-                // both eyes (every class's shift is odd in the eye).
+                // eye's factor (u_eye_: its sign, plus the aiming eye's
+                // bias), so a draw's commands are the same for both eyes
+                // (every class's shift is odd in the eye).
                 float sa = 0.0f, sb = 0.0f;
                 if (sfd.on && (d.rtt < 0 || d.rtt == mask_rtt_)) {
                     if (classes_[i] == kReticle && rt64_3ds::settings().crosshair_hud != 0) {
@@ -1937,7 +1957,7 @@ private:
                 g_progress.phase = 3;
                 C3D_BindProgram(&prog_);
                 C3D_FVUnifSet(GPU_VERTEX_SHADER, u_stereo_, last_sa_, last_sb_, 0.0f, 0.0f);
-                C3D_FVUnifSet(GPU_VERTEX_SHADER, u_eye_, (float)eye, 0.0f, 0.0f, 0.0f);
+                C3D_FVUnifSet(GPU_VERTEX_SHADER, u_eye_, (float)eye + sfd.eye_bias, 0.0f, 0.0f, 0.0f);
                 C3D_FVUnifSet(GPU_VERTEX_SHADER, u_uvscale_, last_us_, last_vs_, 0.0f, 0.0f);
                 C3D_FVUnifSet(GPU_VERTEX_SHADER, u_uv1_, last_uv1_[0], last_uv1_[1], last_uv1_[2], last_uv1_[3]);
                 bi = C3D_GetBufInfo();
@@ -1968,9 +1988,10 @@ private:
                 const rt64_3ds::DrawRecord& d = frame_.draws[i];
                 if (!replayable(i)) continue;
                 // Off-screen images are drawn once (in the first pass, unshifted),
-                // and already when they went first.
+                // and already when they went first; in every pass when one is
+                // drawn into again after the eye sampled it (rtt_redrawn).
                 const bool mask = d.rtt >= 0 && d.rtt == mask_rtt_;   // the shadow mask's: onto the eye, in every pass
-                if (d.rtt >= 0 && !mask && (pass != 0 || hoist_rtt)) continue;
+                if (d.rtt >= 0 && !mask && ((pass != 0 && !rtt_redrawn) || hoist_rtt)) continue;
                 if (offscreen_frame && d.rtt < 0) continue;
                 if ((int)i == fill_skip) continue;     // the eyes were cleared to it
                 draw_rec(i, mask ? -1 : d.rtt);
@@ -2217,6 +2238,7 @@ private:
             // What the left eye's world shift was drawn with (the aim sampler
             // predicts displacements in that image).
             prev_sep_ = sfd.on ? sfd.sep : 0.0f;
+            prev_left_gain_ = 1.0f + sfd.eye_bias;
             prev_conv_ = sfd.conv;
             prev_m22_ = frame_.cam[10];
             prev_m32_ = frame_.cam[14];
@@ -2671,7 +2693,8 @@ private:
             const FlatBox& n = inb[i];
             const FlatBox& g = game[i];
             if (!n.on || !g.on) continue;
-            if (i < classes_.size() && (classes_[i] == (uint8_t)rt64_3ds::StereoClass::World || classes_[i] == (uint8_t)rt64_3ds::StereoClass::Infinity)) continue;
+            if (i < classes_.size() && (classes_[i] == (uint8_t)rt64_3ds::StereoClass::World || classes_[i] == (uint8_t)rt64_3ds::StereoClass::Infinity ||
+                                        classes_[i] == (uint8_t)rt64_3ds::StereoClass::ViewModel)) continue;
             const FlatBox* p = find_flat(before, g.sig);
             float out = 0.0f;
             if (p != nullptr) {
@@ -3873,9 +3896,15 @@ public:
             fprintf(stderr, "rt64-3ds: 3D %s (slider %.2f, separation %d, blanked %d)\n", sf.on ? "on" : "off", slider_, st.sep_slider, (int)vi_blanked_);
         }
         stereo_wants_depth_ = sf.on;
-        rt64_3ds::set_stereo_separation(sf.on ? sf.sep : 0.0f);
+        // The game's culling widens its view by this: the shift of the eye
+        // shifted furthest (twice the separation with an aiming eye).
+        rt64_3ds::set_stereo_separation(sf.on ? sf.sep * aim_eye_reach() : 0.0f);
         return sf;
     }
+
+    // How far the eye shifted furthest goes, in separations: 2 with an aiming
+    // eye (Settings::aim_eye), whose other eye takes both eyes' shift.
+    static float aim_eye_reach() { return rt64_3ds::settings().aim_eye != 0 ? 2.0f : 1.0f; }
 
     // hold: an in-between frame (frame interpolation) keeps the last frame's
     // convergence and what it measured; the game's frames move them on.
@@ -3885,6 +3914,7 @@ public:
         // (set_scene_convergence), in place of the setting's and auto's.
         const float scene = rt64_3ds::scene_convergence();
         const float manual = scene > 0.0f ? scene : (float)st.convergence_hundredths * 0.2f;
+        sf.view_model_conv = (float)st.view_model_conv_tenths * 0.1f;
         if (hold) {
             sf.conv = scene > 0.0f ? scene : held_sf_.conv > 0.0f ? held_sf_.conv : manual;
             sf.world_empty = sf.on && held_sf_.world_empty;
@@ -3893,13 +3923,22 @@ public:
             sf.reticle = sf.on && held_sf_.reticle;
             sf.aim = sf.on && held_sf_.aim;
             sf.aim_ndc = held_sf_.aim_ndc;
+            sf.eye_bias = sf.on ? held_sf_.eye_bias : 0.0f;
             return sf;
         }
         sf.conv = manual;
         near_z_ = -1.0f;
         if (sf.on && st.auto_convergence && scene <= 0.0f) {
             if (prev_cam_world_) {
-                const float zp = rt64_3ds::near_depth_statistic(depth_grid_, grid_cols_, grid_rows_, rt64_3ds::render_desc().autoconv.region_bottom);
+                // Without the blocks under a view model (RenderDesc::view_model_conv):
+                // its depth is of its own camera, not the world's.
+                const float* grid = depth_grid_;
+                float masked[kGridColsMax * kGridRowsMax];
+                if (vm_cells_ != 0) {
+                    for (int k = 0; k < grid_cols_ * grid_rows_; k++) masked[k] = vm_mask_[k] != 0 ? 1.0f : depth_grid_[k];
+                    grid = masked;
+                }
+                const float zp = rt64_3ds::near_depth_statistic(grid, grid_cols_, grid_rows_, rt64_3ds::render_desc().autoconv.region_bottom);
                 near_z_ = zp > 0.0f ? rt64_3ds::view_depth(zp, prev_m22_, prev_m32_) : -1.0f;
             }
             sf.conv = autoconv_.update(near_z_, manual, sf.sep, st.comfort_target, rt64_3ds::render_desc().autoconv);
@@ -3934,6 +3973,16 @@ public:
             const float limit = off > 0.0f ? 0.10f : 0.30f;
             sf.aim_ndc = off < -limit ? -limit : off > limit ? limit : off;
         }
+        // The aiming eye (Settings::aim_eye) while the frame aims: a reticle,
+        // or a view model drawn last frame. Eased over eight game frames, as
+        // the far scene moves sideways in each eye by the separation.
+        {
+            const float target = sf.on && (sf.aim || vm_cells_ != 0)
+                ? (st.aim_eye == 1 ? -1.0f : st.aim_eye == 2 ? 1.0f : 0.0f) : 0.0f;
+            constexpr float kStep = 0.125f;
+            eye_bias_ = target > eye_bias_ ? std::min(target, eye_bias_ + kStep) : std::max(target, eye_bias_ - kStep);
+            sf.eye_bias = sf.on ? eye_bias_ : 0.0f;
+        }
         held_sf_ = sf;
         return sf;
     }
@@ -3966,7 +4015,8 @@ public:
         (void)sf;
         if (!prev_cam_world_) return aim_have_prev_ ? aim_ema_ : -1.0f;
         constexpr int kCandidates = 13, kPatch = 5, kMinSamples = 2;
-        const float s_px = prev_sep_ * 200.0f, conv = prev_conv_;
+        // (The left eye's share of the separation: 0 with it the aiming eye.)
+        const float s_px = prev_sep_ * 200.0f * prev_left_gain_, conv = prev_conv_;
         const bool shifted = s_px > 0.5f && conv > 0.0f;
         const float lo = shifted ? -s_px : 0.0f, hi = shifted ? 2.0f * s_px : 0.0f;
         const float spacing = (hi - lo) / (float)(kCandidates - 1);
@@ -4060,12 +4110,16 @@ public:
                 if (frame_.draws[i].screen == 0 && rt64_3ds::stretch_tint_quad(frame_.draws[i], frame_.verts.data(), geo_)) tint_[i] = 1;
             }
         }
+        // The view model's blocks of the depth grid, for the next game
+        // frame's near statistic (whose grid is this frame's depth): the
+        // in-betweens' too, as its camera moves with the view.
+        if (vm_cells_ != 0) { memset(vm_mask_, 0, sizeof(vm_mask_)); vm_cells_ = 0; }
         if (!sf.on) return;
         const rt64_3ds::Vtx3ds* verts = frame_.verts.data();
         // RenderDesc::infinity_rect_cover_zoom. The vertices are recorded
         // once and replayed for both eyes, so the zoom (eye-independent) is
         // applied to them here, before they are flushed to the GPU.
-        const float cover = rt64_3ds::cover_zoom_factor(sf.sep, geo_);
+        const float cover = rt64_3ds::cover_zoom_factor(sf.sep * (1.0f + std::fabs(sf.eye_bias)), geo_);
         const bool aim_textures = rt64_3ds::aim_textures_on();   // the game's pause (set_aim_textures)
         // RenderDesc::offscreen_overlay_depth: each image's mean view
         // distance over the perspective triangles drawn into it.
@@ -4108,6 +4162,7 @@ public:
                 else covering_hud_++;
             }
             if (cls == rt64_3ds::StereoClass::World && sf.world_empty) cls = rt64_3ds::StereoClass::Hud;
+            if (cls == rt64_3ds::StereoClass::ViewModel && d.kind == rt64_3ds::DrawRecord::Tris) mark_view_model(d, verts, sf.sep * rt64_3ds::kPxPerNdc * (1.0f + sf.eye_bias), sf.view_model_conv);
             uint8_t c = (uint8_t)cls;
             float a, b, e, f;
             if (d.tex_hash != 0 && d.rtt < 0 && d.count > 0) {
@@ -4142,11 +4197,33 @@ public:
                 c = (uint8_t)(kImageDepth + d.tex[0].rtt);
             }
             classes_[i] = c;
-            class_count_[c == kReticle ? 7 : (c < 7 ? c : 0)]++;
+            class_count_[c == kReticle ? 7 : c == (uint8_t)rt64_3ds::StereoClass::ViewModel ? 8 : (c < 7 ? c : 0)]++;
         }
         if (any) { reticle_cx_ = (x0 + x1) * 0.5f; reticle_cy_ = (y0 + y1) * 0.5f; }
         else { reticle_cx_ = (float)geo_.w * 0.5f; reticle_cy_ = (float)geo_.h * 0.5f; }
         aim_seen_ = aim_hit;
+    }
+
+    // A view model draw's blocks of the depth grid (vm_mask_): those its
+    // screen rectangle touches in the left eye, whose depth the grid reads
+    // (each vertex shifted by s_px * (conv / w - 1), stereo_shift's).
+    void mark_view_model(const rt64_3ds::DrawRecord& d, const rt64_3ds::Vtx3ds* verts, float s_px, float conv) {
+        float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+        for (uint32_t v = d.first; v < d.first + d.count; v++) {
+            if (!(verts[v].w > 0.0f)) continue;
+            const float x = verts[v].x / verts[v].w, y = verts[v].y / verts[v].w;
+            const float xl = x + s_px * (conv / verts[v].w - 1.0f);
+            x0 = std::min(x0, std::min(x, xl)); x1 = std::max(x1, std::max(x, xl)); y0 = std::min(y0, y); y1 = std::max(y1, y);
+        }
+        if (x0 > x1 || y0 > y1) return;
+        const int gx0 = std::max(0, (int)floorf(x0 / (float)grid_bx_)), gx1 = std::min(grid_cols_ - 1, (int)floorf(x1 / (float)grid_bx_));
+        const int gy0 = std::max(0, (int)floorf(y0 / (float)grid_by_)), gy1 = std::min(grid_rows_ - 1, (int)floorf(y1 / (float)grid_by_));
+        for (int gy = gy0; gy <= gy1; gy++) {
+            for (int gx = gx0; gx <= gx1; gx++) {
+                uint8_t& m = vm_mask_[gy * grid_cols_ + gx];
+                if (m == 0) { m = 1; vm_cells_++; }
+            }
+        }
     }
 
     // dbg_aim_tex_log: each candidate reticle texture once, to collect a
@@ -5115,8 +5192,11 @@ public:
     // onto the eye sample it, with TEXEL0 alone), and if so its clear
     // stretched over the whole eye and its rectangles widened: the eyes'
     // silhouettes lie apart by their shift, and the 5:3 margins hold world
-    // the N64's image never had.
-    void plan_shadow_mask(bool offscreen_frame) {
+    // the N64's image never had. The image may be used more than once in a
+    // frame, each a clear, silhouettes and the rectangles laying them over
+    // the frame (Banjo-Tooie: the clockwork egg's shadow, then Kazooie's),
+    // all at one darkening; each use's rectangles are widened apart.
+    void plan_shadow_mask(const rt64_3ds::StereoFrame& sf, bool offscreen_frame) {
         mask_rtt_ = -1;
         const rt64_3ds::RenderDesc& desc = rt64_3ds::render_desc();
         if (desc.shadow_mask_image == 0 || !desc.render_to_texture || offscreen_frame || frame_.frame_sample_last >= 0) return;
@@ -5128,14 +5208,19 @@ public:
         for (const rt64_3ds::DrawRecord& d : frame_.draws) {
             for (int t = 0; t < 2; t++) {
                 if (!d.tex[t].valid || d.tex[t].rtt != r) continue;
-                // Only the eye's rectangles may read it, from TEXEL0.
+                // Only the eye's rectangles may read it, from TEXEL0, all
+                // with one darkening.
                 if (t != 0 || d.rtt >= 0 || d.kind != rt64_3ds::DrawRecord::TexRect) return;
                 if (!overlay) alpha = d.prim[3];
+                else if (d.prim[3] != alpha) return;
                 overlay = true;
             }
             if (d.rtt != r) continue;
-            if (d.kind == rt64_3ds::DrawRecord::Tris) { if (d.count > 0 && d.perspective) tris = true; }
-            else if (d.kind == rt64_3ds::DrawRecord::FillRect) { if (tris) return; clear = true; }
+            if (d.kind == rt64_3ds::DrawRecord::Tris) {
+                if (!clear) return;         // silhouettes before any clear: what the image held
+                if (d.count > 0 && d.perspective) tris = true;
+            }
+            else if (d.kind == rt64_3ds::DrawRecord::FillRect) clear = true;
             else return;                    // a texture drawn into it: an image after all
         }
         if (!tris || !overlay || !clear || alpha == 0) return;
@@ -5145,45 +5230,77 @@ public:
         const float x_lo = -geo_.x0 - 16.0f, x_hi = (float)geo_.w + geo_.x0 + 16.0f;
         const float img_w = (float)frame_.rtts[r].width;
         constexpr float kMargin = 12.0f;
-        // The silhouette's own extent on the screen. An in-between draws it
-        // where it is between the frames, but the rectangles laying it over
-        // the frame are the game frame's (rectangles don't move): in a jump
-        // or a fall the silhouette left them by more than the margin, and
-        // the in-between's shadow was cut off along their edge. So the
+        // Each eye's silhouette lies at the world's shift for its vertices'
+        // depths, s (conv / w - 1) either way (the shader's x + e (a w + b)),
+        // so the rectangles stay unshifted and reach both eyes' silhouettes:
+        // only the silhouette's alpha darkens, wherever they reach. (Shifted
+        // as the world at the image's mean depth, a rectangle missed a
+        // silhouette far nearer or farther than the mean: one shadow near the
+        // camera and one away from it, as two uses of the image.)
+        const float s_px = sf.on ? sf.sep * rt64_3ds::kPxPerNdc * (1.0f + std::fabs(sf.eye_bias)) : 0.0f;
+        // One use of the image: its silhouette's extent on the screen in
+        // either eye, and its rectangles' union. An in-between draws the
+        // silhouette where it is between the frames, but the rectangles laying
+        // it over the frame are the game frame's (rectangles don't move): in
+        // a jump or a fall the silhouette left them by more than the margin,
+        // and the in-between's shadow was cut off along their edge. So the
         // rectangles take the union of theirs and the silhouette's, as one
-        // (two would darken their overlap twice); only the silhouette's
-        // alpha darkens, wherever the rectangle reaches.
+        // (two would darken their overlap twice).
         float sx0 = 1e9f, sx1 = -1e9f, sy0 = 1e9f, sy1 = -1e9f;
-        for (const rt64_3ds::DrawRecord& d : frame_.draws) {
-            if (d.rtt != r || d.kind != rt64_3ds::DrawRecord::Tris) continue;
-            const rt64_3ds::Vtx3ds* v = frame_.verts.data() + d.first;
-            for (uint32_t k = 0; k < d.count; k++) {
-                if (v[k].w <= 0.0f) continue;
-                const float x = v[k].x / v[k].w, y = v[k].y / v[k].w;
-                sx0 = std::min(sx0, x); sx1 = std::max(sx1, x);
-                sy0 = std::min(sy0, y); sy1 = std::max(sy1, y);
-            }
-        }
         float ux0 = 1e9f, ux1 = -1e9f, uy0 = 1e9f, uy1 = -1e9f;
         rt64_3ds::Vtx3ds* first_rect = nullptr;
         uint32_t first_count = 0;
-        for (const rt64_3ds::DrawRecord& d : frame_.draws) {
+        auto finish_use = [&]() {
+            if (first_rect != nullptr) {
+                if (sx1 >= sx0) {
+                    ux0 = std::min(ux0, sx0 - kMargin); ux1 = std::max(ux1, sx1 + kMargin);
+                    uy0 = std::min(uy0, sy0 - kMargin); uy1 = std::max(uy1, sy1 + kMargin);
+                }
+                float x0 = 1e9f, y0 = 1e9f;
+                for (uint32_t k = 0; k < first_count; k++) { x0 = std::min(x0, first_rect[k].x); y0 = std::min(y0, first_rect[k].y); }
+                for (uint32_t k = 0; k < first_count; k++) {
+                    first_rect[k].x = first_rect[k].x <= x0 ? ux0 : ux1;
+                    first_rect[k].y = first_rect[k].y <= y0 ? uy0 : uy1;
+                }
+            }
+            sx0 = sy0 = ux0 = uy0 = 1e9f;
+            sx1 = sy1 = ux1 = uy1 = -1e9f;
+            first_rect = nullptr;
+            first_count = 0;
+        };
+        for (size_t i = 0; i < frame_.draws.size(); i++) {
+            const rt64_3ds::DrawRecord& d = frame_.draws[i];
+            if (d.count == 0) continue;
+            rt64_3ds::Vtx3ds* v = frame_.verts.data() + d.first;
+            if (d.rtt == r && d.kind == rt64_3ds::DrawRecord::Tris) {
+                for (uint32_t k = 0; k < d.count; k++) {
+                    if (v[k].w <= 0.0f) continue;
+                    const float x = v[k].x / v[k].w, y = v[k].y / v[k].w;
+                    const float s = std::fabs(s_px * (sf.conv / v[k].w - 1.0f));
+                    sx0 = std::min(sx0, x - s); sx1 = std::max(sx1, x + s);
+                    sy0 = std::min(sy0, y); sy1 = std::max(sy1, y);
+                }
+                continue;
+            }
             const bool fill = d.rtt == r && d.kind == rt64_3ds::DrawRecord::FillRect;
             const bool rect = d.rtt < 0 && d.tex[0].valid && d.tex[0].rtt == r;
-            if ((!fill && !rect) || d.count == 0) continue;
-            rt64_3ds::Vtx3ds* v = frame_.verts.data() + d.first;
+            if (!fill && !rect) continue;
             float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
             for (uint32_t k = 0; k < d.count; k++) {
                 x0 = std::min(x0, v[k].x); x1 = std::max(x1, v[k].x);
                 y0 = std::min(y0, v[k].y); y1 = std::max(y1, v[k].y);
             }
             if (fill) {
+                // The next use of the image: the last one's rectangles done.
+                finish_use();
                 for (uint32_t k = 0; k < d.count; k++) {
                     v[k].x = v[k].x <= x0 ? x_lo : x_hi;
                     v[k].y = v[k].y <= y0 ? -16.0f : (float)geo_.h + 16.0f;
                 }
                 continue;
             }
+            // Unshifted in either eye (above).
+            if (i < classes_.size()) classes_[i] = (uint8_t)rt64_3ds::StereoClass::ScreenOverlay;
             // Out to the eye's edge where the rectangle met the image's.
             ux0 = std::min(ux0, x0 <= 0.5f ? x_lo : x0 - kMargin);
             ux1 = std::max(ux1, x1 >= img_w - 0.5f ? x_hi : x1 + kMargin);
@@ -5194,17 +5311,7 @@ public:
                 for (uint32_t k = 0; k < d.count; k++) { v[k].x = v[0].x; v[k].y = v[0].y; }   // folded into the first
             }
         }
-        if (first_rect == nullptr) return;
-        if (sx1 >= sx0) {
-            ux0 = std::min(ux0, sx0 - kMargin); ux1 = std::max(ux1, sx1 + kMargin);
-            uy0 = std::min(uy0, sy0 - kMargin); uy1 = std::max(uy1, sy1 + kMargin);
-        }
-        float x0 = 1e9f, y0 = 1e9f;
-        for (uint32_t k = 0; k < first_count; k++) { x0 = std::min(x0, first_rect[k].x); y0 = std::min(y0, first_rect[k].y); }
-        for (uint32_t k = 0; k < first_count; k++) {
-            first_rect[k].x = first_rect[k].x <= x0 ? ux0 : ux1;
-            first_rect[k].y = first_rect[k].y <= y0 ? uy0 : uy1;
-        }
+        finish_use();
     }
 
     // A draw of this frame's shadow mask onto the eye, after apply_state:
@@ -5274,7 +5381,7 @@ public:
     int depth_writes_due_ = 0;                  // game frames since the depth was last written to RDRAM
     int depth_every_ = 1;                       // RenderDesc::depth_to_rdram_every for this console
     std::vector<uint8_t> classes_;
-    uint32_t class_count_[8] = {};   // last frame's draws per StereoClass, [7] = reticle quads
+    uint32_t class_count_[9] = {};   // last frame's draws per StereoClass, [7] = reticle quads, [8] view model
     bool hud_cam_is_world_ = false;  // this frame's HUD camera is its world (RenderDesc::hud_camera_id)
     // RenderDesc::primary_world_instance: this frame's primary world
     // instance and its candidates, for the log.
@@ -5291,11 +5398,18 @@ public:
     bool prev_cam_world_ = false;
     float prev_m22_ = 0.0f, prev_m32_ = 0.0f;
     float reticle_cx_ = 160.0f, reticle_cy_ = 120.0f;
+    // The depth grid's blocks under the last frame's view model draws
+    // (StereoClass::ViewModel), left out of the near statistic; vm_cells_ of them.
+    uint8_t vm_mask_[kGridColsMax * kGridRowsMax] = {};
+    int vm_cells_ = 0;
     bool aim_seen_ = false;                 // a hashed reticle rectangle was drawn last frame
     int aim_log_ = -1;                      // dbg_aim_tex_log
     std::vector<uint64_t> aim_logged_;
     float applied_conv_ = 0.0f, near_z_ = -1.0f, aim_z_ = -1.0f;
     float prev_sep_ = 0.0f, prev_conv_ = 0.0f;
+    float prev_left_gain_ = 1.0f;   // the left eye's factor that frame (1 + StereoFrame::eye_bias)
+    // The aiming eye's bias as eased (StereoFrame::eye_bias).
+    float eye_bias_ = 0.0f;
     float aim_ema_ = -1.0f;
     bool aim_have_prev_ = false;
     int capture_snapshot_frames_ = 0;

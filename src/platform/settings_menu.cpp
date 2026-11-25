@@ -106,6 +106,7 @@ int g_conv_tenths = 60;
 int g_auto = 1;
 const char* const kOffOn[] = { "off", "on" };
 const char* const kCrosshairNames[] = { "Dynamic", "HUD depth" };
+const char* const kAimEyeNames[] = { "Both", "Left", "Right" };
 
 void apply_conv(int v) { rt64_3ds::settings().convergence_hundredths = v * 10; }
 void apply_auto(int v) { rt64_3ds::settings().auto_convergence = v != 0; }
@@ -914,6 +915,14 @@ void recomp3ds::settings_menu_init(const char* base_path, const GameDesc& desc) 
     // The crosshair at the depth under it (dynamic) or the HUD's (rt64_3ds::Settings::crosshair_hud).
     add_row({ "crosshair", "Crosshair", 0, 1, &st.crosshair_hud, kCrosshairNames, false, nullptr, nullptr,
               desc.render.crosshair_row ? Page3D : recomp3ds::PageCount, 1, nullptr });
+    // A first-person model's own convergence (RenderDesc::view_model_row).
+    st.view_model_conv_tenths = std::max(1, std::min(50, (int)(desc.render.view_model_conv * 10.0f + 0.5f)));
+    add_row({ "view_model_conv_tenths", desc.render.view_model_row != nullptr ? desc.render.view_model_row : "View model convergence", 1, 50,
+              &st.view_model_conv_tenths, nullptr, true, nullptr, nullptr,
+              desc.render.view_model_row != nullptr ? Page3D : recomp3ds::PageCount, 1, nullptr });
+    // The eye that sees the frame as the game drew it while aiming (RenderDesc::aim_eye_row).
+    add_row({ "aim_eye", desc.render.aim_eye_row != nullptr ? desc.render.aim_eye_row : "Aiming eye", 0, 2, &st.aim_eye, kAimEyeNames, false,
+              nullptr, nullptr, desc.render.aim_eye_row != nullptr ? Page3D : recomp3ds::PageCount, 1, nullptr });
     add_row({ "auto_convergence", "Auto convergence", 0, 1, &g_auto, kOffOn, false, nullptr, apply_auto, Page3D, 1, nullptr });
     add_row({ "comfort_target", "Comfort target", -20, 30, &st.comfort_target, nullptr, false, nullptr, nullptr, Page3D, 1, nullptr });
     // The desktop's ghost reduction: 100% contrast and a 0% floor are off.

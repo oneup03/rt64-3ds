@@ -73,6 +73,12 @@ void stereo_shift(const StereoFrame& sf, StereoClass cls, const DrawRecord& d, i
         case StereoClass::Infinity:
             *a = -e * s_px;
             break;
+        case StereoClass::ViewModel:
+            // As the world, at the view model's own convergence
+            // (Settings::view_model_conv_tenths, in its camera's units).
+            *a = -e * s_px;
+            *b = e * s_px * sf.view_model_conv;
+            break;
         case StereoClass::Hud:
         case StereoClass::HudBubble: {
             if (sf.hud_offset == 0.0f) break;
