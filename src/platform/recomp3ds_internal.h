@@ -23,6 +23,10 @@ namespace recomp3ds {
 
     bool audio_init();
     bool audio_opendsp();               // OpenDSP's firmware runs (its reverb on the aux buses)
+    // settings.ini's audio_engine=2: audio_init starts the console's own
+    // firmware (sdmc:/3ds/dspfirm.cdc) instead of OpenDSP's, so no reverb.
+    // Set before audio_init; OpenDSP's still starts if that one fails.
+    void audio_set_console_firmware(bool on);
     void audio_shutdown();
     void audio_set_frequency(uint32_t freq);
     void audio_queue_samples(int16_t* samples, size_t sample_count);

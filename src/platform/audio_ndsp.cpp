@@ -20,6 +20,7 @@ constexpr int kNumBufs = 24;            // ~ a quarter second at 60 chunks/s
 constexpr size_t kMaxFramesPerBuf = 4096;
 bool g_ready = false;
 bool g_opendsp = false;     // OpenDSP's firmware runs (audio_init)
+bool g_console_firmware = false;   // audio_set_console_firmware: dspfirm.cdc first
 uint32_t g_rate = 32000;
 int g_margin_frames = 1;   // video frames reported fewer than are queued (GameDesc::audio_margin_frames)
 ndspWaveBuf g_bufs[kNumBufs];
@@ -93,7 +94,10 @@ bool recomp3ds::audio_init() {
     // ndsp: no dumped dspfirm.cdc needed, and its aux buses run the reverb
     // (dsp_reverb.cpp). Should it fail, the console's own firmware from
     // sdmc:/3ds/dspfirm.cdc, the component reset first (OpenDSP's init set it).
-    if (R_SUCCEEDED(opendspInit())) {
+    // With audio_engine=2 (audio_set_console_firmware) the console's comes
+    // first, and OpenDSP's only if there's no dspfirm.cdc.
+    auto start_opendsp = []() {
+        if (R_FAILED(opendspInit())) return false;
         g_opendsp = true;
         u16 version = 0;
         u32 caps = 0;
@@ -101,10 +105,26 @@ bool recomp3ds::audio_init() {
         opendspGetCapabilities(&caps);
         fprintf(stderr, "recomp3ds: OpenDSP firmware %u.%u (capabilities %08lx)\n", (unsigned)(version >> 8), (unsigned)(version & 0xFF),
                 (unsigned long)caps);
-    }
-    else {
+        return true;
+    };
+    auto start_console = []() {
         ndspUseComponent(nullptr, 0, 0xFF, 0xFF);
-        if (R_FAILED(ndspInit())) {
+        return R_SUCCEEDED(ndspInit());
+    };
+    if (g_console_firmware) {
+        if (start_console()) {
+            fprintf(stderr, "recomp3ds: the console's DSP firmware (dspfirm.cdc) runs (audio_engine=2); no reverb\n");
+        }
+        else if (start_opendsp()) {
+            fprintf(stderr, "recomp3ds: no sdmc:/3ds/dspfirm.cdc for audio_engine=2; OpenDSP runs instead\n");
+        }
+        else {
+            fprintf(stderr, "recomp3ds: ndspInit and OpenDSP failed; audio off\n");
+            return false;
+        }
+    }
+    else if (!start_opendsp()) {
+        if (!start_console()) {
             fprintf(stderr, "recomp3ds: OpenDSP and ndspInit failed (no sdmc:/3ds/dspfirm.cdc either); audio off\n");
             return false;
         }
@@ -291,6 +311,8 @@ recomp3ds::AudioCounters recomp3ds::audio_take_counters() {
 }
 
 bool recomp3ds::audio_opendsp() { return g_opendsp; }
+
+void recomp3ds::audio_set_console_firmware(bool on) { g_console_firmware = on; }
 
 void recomp3ds::audio_shutdown() {
     if (g_ready) {

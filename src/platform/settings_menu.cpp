@@ -151,10 +151,15 @@ void apply_audio(int v) {
 }
 // Where the game's voices are made (GameDesc::synth): the DSP (dsp_synth.h),
 // or with settings.ini's audio_engine=0 the audio task (its microcode,
-// interpreted on the CPU). Not in the menu.
+// interpreted on the CPU). 2 is the DSP on the console's own firmware
+// (sdmc:/3ds/dspfirm.cdc, read at start) instead of OpenDSP's: no reverb.
+// Not in the menu.
 int g_audio_engine = 1;
-const char* const kAudioEngineNames[] = { "RSP", "DSP" };
-void apply_audio_engine(int v) { recomp3ds::dsp_synth_set_enabled(v == 1); }
+const char* const kAudioEngineNames[] = { "RSP", "DSP", "DSP (console firmware)" };
+void apply_audio_engine(int v) {
+    recomp3ds::dsp_synth_set_enabled(v != 0);
+    recomp3ds::audio_set_console_firmware(v == 2);
+}
 
 // The frame cap (rt64_3ds::Settings::frame_cap): the game's own rate, or at
 // most 30 drawn frames a second while it asks for more (the game and its
@@ -1045,8 +1050,9 @@ void recomp3ds::settings_menu_init(const char* base_path, const GameDesc& desc) 
     add_row({ "dbg_cores", "Cores (at restart)", 0, 2, &g_cores, kCoresNames, false, nullptr, nullptr, recomp3ds::PageCount, 1, nullptr });
     add_row({ "dbg_rows", "Debug rows", 0, 1, &g_debug_rows, nullptr, false, nullptr, nullptr, recomp3ds::PageCount, 1, nullptr });
     if (desc.synth.flavor != recomp3ds::SynthFlavor::None) {
-        // settings.ini only (audio_engine=0 runs the audio task as before).
-        add_row({ "audio_engine", "Audio engine", 0, 1, &g_audio_engine, kAudioEngineNames, false, nullptr, apply_audio_engine, recomp3ds::PageCount, 1, nullptr });
+        // settings.ini only (audio_engine=0 runs the audio task as before,
+        // 2 the DSP synth on the console's dspfirm.cdc).
+        add_row({ "audio_engine", "Audio engine", 0, 2, &g_audio_engine, kAudioEngineNames, false, nullptr, apply_audio_engine, recomp3ds::PageCount, 1, nullptr });
     }
     // The game's defaults, then what settings.ini holds.
     for (size_t d = 0; d < desc.menu_default_count; d++) {

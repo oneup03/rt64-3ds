@@ -883,7 +883,9 @@ the AI path still carries silence: its clock (`audio_frames_played`)
 schedules the voices' events, so the music keeps the game's tempo and
 latency. A game that sets it plays on the DSP by default; settings.ini's
 `audio_engine=0` (no menu row) runs the audio task instead, for
-comparisons.
+comparisons, and `audio_engine=2` plays on the DSP under the console's own
+firmware (`sdmc:/3ds/dspfirm.cdc`, read at start) instead of OpenDSP's,
+without reverb; OpenDSP's still starts if there is no `dspfirm.cdc`.
 
 The game's recompiler config hooks its synthesizer's entry points at
 function entry. Each hook calls `recomp3ds_synth_hook(rdram, ctx, code)` and
@@ -1575,7 +1577,7 @@ library's keys:
 | `dbg_rows` | 0 | none | the touch screen's stats rows |
 | `dbg_*` | 0 | none, read at start | the table above |
 | `gpu_double_eyes` | the `RenderDesc` value; off on an Old 3DS | none, read at start | the renderer's init |
-| `audio_engine` | 1 (the DSP synth) for a game with `GameDesc::synth` | none | `dsp_synth_set_enabled` |
+| `audio_engine` | 1 (the DSP synth) for a game with `GameDesc::synth`; 0 the audio task; 2 the DSP synth on the console's `dspfirm.cdc` (read at start) | none | `dsp_synth_set_enabled`, `audio_set_console_firmware` |
 | `mod.<id>`, `mod.<id>.<option>` | absent = off, the manifest's defaults | Mods | the baked mods, before they load |
 | `game_mode` | none | the picker at start | the game-mode picker |
 
