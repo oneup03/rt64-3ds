@@ -245,6 +245,18 @@ inline uint32_t fbits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 inline bool fneg(float f) { return fbits(f) > 0x80000000u; }          // f < 0
 inline bool fpos(float f) { return (int32_t)fbits(f) > 0; }           // f > 0
 inline bool fnonneg(float f) { return (int32_t)fbits(f) >= 0; }       // f >= 0 (or -0)
+
+// A texcoord's move between two frames, in texels, the short way round a
+// wrap point (gEXSetTexcoordWrapPoint; RT64's texcoord velocity).
+inline float unwrap_tc(float d, float wrap) {
+    if (wrap > 0.0f && std::fabs(d) > wrap * 0.5f) d -= (float)std::lround(d / wrap) * wrap;
+    return d;
+}
+// The same for a move in the vertex's own units (s10.5, before G_TEXTURE's
+// scale, which converts to texels).
+inline float tc_back(float d, float scale, float wrap) {
+    return scale != 0.0f ? unwrap_tc(d * scale, wrap) / scale : d;
+}
 inline bool fabs_le(float f, float g) { return (fbits(f) & 0x7FFFFFFFu) <= fbits(g); }   // |f| <= g, g >= 0
 // The RSP's fog factor for a vertex (G_FOG puts it in the shade alpha): the
 // clip-space z clamped at zero, over w, times the fog multiplier plus the
@@ -591,6 +603,7 @@ struct Interpreter::Interp {
         float sx, sy, tx, ty;       // the viewport (and stretch) part of it
         int32_t xf, pj;             // the transform and projection (FrameLog)
         float uscale, vscale, fm, fo;
+        float uwrap, vwrap;         // the texcoord wrap point (tc_wrap), in texels
         bool texgen;
     };
     struct LoadedVtx {
@@ -844,6 +857,13 @@ struct Interpreter::Impl {
     uint32_t segments[16] = {};
     bool extended_rdram = false;
     bool ex_enabled = false;
+    // gEXSetTexcoordWrapPoint, in texels (RT64's default until a list sets
+    // it): a vertex texcoord's move between two frames longer than half of
+    // it is a wrap, and the in-between takes the short way round (RT64's
+    // texcoord velocity). DK64 sets 256: its water and lava scroll their
+    // vertices' texcoords and jump back by a whole repeat now and then, and
+    // the in-between halfway there flickered.
+    float tc_wrap[2] = { 8092.0f, 8092.0f };
     Mtx proj{}, mv_stack[kMaxMtxStack]{};
     int mv_depth = 0;
     Mtx mvp{};
@@ -1777,6 +1797,7 @@ struct Interpreter::Impl {
                     lc.sx = sx; lc.sy = sy; lc.tx = tx; lc.ty = ty;
                     lc.xf = xf_i; lc.pj = pj_i;
                     lc.uscale = uscale; lc.vscale = vscale; lc.fm = fm; lc.fo = fo;
+                    lc.uwrap = tc_wrap[0]; lc.vwrap = tc_wrap[1];
                     lc.texgen = lit && texgen;
                     ip->ctxs.push_back(lc);
                     if (xe->vstored) {
@@ -1852,7 +1873,7 @@ struct Interpreter::Impl {
                 // RT64: pos - (pos - prev) * (1 - weight), per component.
                 const int16_t* p = vprev + (size_t)(i - lo) * 5;
                 if (xe->vpos) { ob0 += ((float)p[0] - ob0) * vw; ob1 += ((float)p[1] - ob1) * vw; ob2 += ((float)p[2] - ob2) * vw; }
-                if (xe->vtc) { tu += ((float)p[3] - tu) * vw; tv += ((float)p[4] - tv) * vw; }
+                if (xe->vtc) { tu += tc_back((float)p[3] - tu, uscale, tc_wrap[0]) * vw; tv += tc_back((float)p[4] - tv, vscale, tc_wrap[1]) * vw; }
             }
             const uint8_t c0 = src[15], c1 = src[14], c2 = src[13], c3 = src[12];
             LoadedVertex* vp = &vtx[v0 + i];
@@ -2339,6 +2360,14 @@ struct Interpreter::Impl {
         float sy = geo.screen_y(y0 + v);
         su = 240.0f - sy;
         sv = 512.0f - sx;
+        // The texture's u texels 240..255 are never written (the copy skips
+        // them). DK64's pause background puts its top edge half a texel
+        // above the image (v -0.5, for the RDP's filter), so the screen's
+        // top row filtered half from them: a row of noise. The N64's tile
+        // clamps there; here the edge vertices are held at the last row's
+        // centre. Only those a texel or two past it, so geometry that runs
+        // on past the screen keeps its mapping.
+        if (su > 239.5f && su < 242.0f) su = 239.5f;
     }
 
     // RenderDesc::sample_drawn_frame bookkeeping for a new record: what was
@@ -2692,7 +2721,11 @@ struct Interpreter::Impl {
             case EX_SETRDRAMEXTENDED: extended_rdram = (w1 & 1) != 0; return 0;
             case EX_SETRECTASPECT: rect_aspect = w1 & 3; return 0;
             case EX_SETREFRESHRATE: stats->refresh_rate = w1 & 0xFFFF; return 0;
-            case EX_SETNEARCLIPPING: case EX_SETTEXCOORDWRAPPOINT:
+            case EX_SETTEXCOORDWRAPPOINT:
+                tc_wrap[0] = (float)(int16_t)(w1 >> 16) / 4.0f;
+                tc_wrap[1] = (float)(int16_t)(w1 & 0xFFFF) / 4.0f;
+                return 0;
+            case EX_SETNEARCLIPPING:
             case EX_FORCEUPSCALE2D: case EX_FORCETRUEBILERP: case EX_FORCESCALELOD: case EX_FORCEBRANCH:
             case EX_SETRENDERTORAM: case EX_SETDITHERNOISESTRENGTH: case EX_VERTEXZTEST: case EX_ENDVERTEXZTEST:
                 return 0;
@@ -3888,7 +3921,10 @@ bool Interpreter::build_inbetween(const FrameRecord& real, FrameRecord& o, uint3
                 if (xe != nullptr && (xe->vpos || xe->vtc) && q.vi < xe->vcount && ((size_t)xe->vprev + q.vi) * 5 + 4 < P.vdata.size()) {
                     const int16_t* p = &P.vdata[((size_t)xe->vprev + q.vi) * 5];
                     if (xe->vpos) { ob0 += ((float)p[0] - ob0) * back; ob1 += ((float)p[1] - ob1) * back; ob2 += ((float)p[2] - ob2) * back; }
-                    if (xe->vtc && !lc.texgen) { dtu = ((float)p[3] - (float)q.tc[0]) * back * lc.uscale; dtv = ((float)p[4] - (float)q.tc[1]) * back * lc.vscale; }
+                    if (xe->vtc && !lc.texgen) {
+                        dtu = unwrap_tc(((float)p[3] - (float)q.tc[0]) * lc.uscale, lc.uwrap) * back;
+                        dtv = unwrap_tc(((float)p[4] - (float)q.tc[1]) * lc.vscale, lc.vwrap) * back;
+                    }
                 }
                 v.x = ob0 * m.m[0][0] + ob1 * m.m[1][0] + ob2 * m.m[2][0] + m.m[3][0];
                 v.y = ob0 * m.m[0][1] + ob1 * m.m[1][1] + ob2 * m.m[2][1] + m.m[3][1];
