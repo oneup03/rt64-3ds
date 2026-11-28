@@ -74,7 +74,7 @@ constexpr int kLiftFrames = 4;
 // D-pad; a tap on a row selects it.
 constexpr int kLabelWidth = 25, kValueWidth = 12;
 
-const char* const kPageNames[recomp3ds::PageCount] = { "3D", "Controls", "Camera", "Game", "Mods" };
+const char* const kPageNames[recomp3ds::PageCount] = { "3D", "Controls", "Game", "Mods" };
 int g_tab_col[recomp3ds::PageCount];
 
 struct Row {
@@ -313,7 +313,7 @@ void draw_row(int slot) {
 }
 
 void draw_tabs() {
-    // "[3D]  Controls  Camera  Game  Mods": the current page in brackets,
+    // "[3D]  Controls  Game  Mods": the current page in brackets,
     // yellow while the tab row is chosen. Each tab is its name plus two
     // columns, one apart, so five fit the 40 columns.
     recomp3ds::screen_printf("\x1b[%d;0H%40s\x1b[%d;0H", kTabRow, "", kTabRow);
