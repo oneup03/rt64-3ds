@@ -1338,6 +1338,16 @@ What has frozen a console so far:
   requeued it without pause, core 0 at 100 % at 0x30. The overlap gained
   2-4 ms a list on the console and is gone; the game waits for each read
   at once, as the desktop does.
+- **The runtime's saving thread** (nmr 0048). It held the save buffer's
+  lock while it wrote the save file, and the game's EEPROM, SRAM and flash
+  calls take that lock. An SD card has slow phases (a 16 MB capture
+  written at 0.07 MB/s against its usual 2.7, minutes at a time) in which
+  one write took 7-15 s, so DK64 froze that long at each save (a barrel, a
+  Golden Banana): `STOPPED: frames` with every core near 0, the runtime
+  counts at 0, a `card write` alert just before, and the game thread named
+  the one that saves (DK64's `EEPROM`). The thread writes a copy now. The
+  rule for any host code: no lock a game thread can take is held over a
+  card read or write.
 - **A red herring.** Banjo's scheduler answers a fault message with
   `do {} while (1)`, which N64Recomp turns into `pause_self`: it looked
   like a spinner, nothing legitimately sends that message, and a patch

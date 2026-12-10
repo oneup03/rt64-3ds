@@ -1,0 +1,51 @@
+From 1360981e92f1177cfcd4d5f5a1a3b5fa6db358f1 Mon Sep 17 00:00:00 2001
+From: oneup03 <oneup03@gmail.com>
+Date: Wed, 9 Dec 2026 19:59:10 -0600
+Subject: [PATCH] Write the save file from a copy, not under the save buffer's
+ lock
+
+The saving thread held save_buffer_mutex while it wrote the save file, and
+the game's save calls (osEepromWrite/LongWrite/Read through save_write and
+save_read, the flash and SRAM paths too) take the same lock. A write that
+took long stopped the game thread that saved, and with it the game, for as
+long as the write took: on a 3DS whose SD card was in one of its slow
+phases, DK64 froze 7-10 s each time it saved (jumping into a barrel,
+collecting a Golden Banana). The thread now copies the buffer under the
+lock and writes the copy with the lock released, so a save call waits only
+for the copy.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ librecomp/src/pi.cpp | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/librecomp/src/pi.cpp b/librecomp/src/pi.cpp
+index 7c8f2d2..9c72a2a 100644
+--- a/librecomp/src/pi.cpp
++++ b/librecomp/src/pi.cpp
+@@ -155,12 +155,20 @@ void set_save_file_path(const std::u8string& subfolder, const std::u8string& nam
+ 
+ void update_save_file() {
+     bool saving_failed = false;
++    // Write a copy taken under the lock, not the buffer itself: the game's
++    // save calls (save_write, save_read) take the same lock, so holding it
++    // over the file write stopped the game for as long as the write took.
++    // A 3DS's SD card has taken 7-10 s for one.
++    static std::vector<char> snapshot;
++    {
++        std::lock_guard lock{ save_context.save_buffer_mutex };
++        snapshot = save_context.save_buffer;
++    }
+     {
+         std::ofstream save_file = recomp::open_output_file_with_backup(ultramodern::get_save_file_path(), std::ios_base::binary);
+ 
+         if (save_file.good()) {
+-            std::lock_guard lock{ save_context.save_buffer_mutex };
+-            save_file.write(save_context.save_buffer.data(), save_context.save_buffer.size());
++            save_file.write(snapshot.data(), snapshot.size());
+         }
+         else {
+             saving_failed = true;
+-- 
+2.56.0
+
