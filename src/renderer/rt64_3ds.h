@@ -459,7 +459,7 @@ struct Settings {
     // list on the gfx thread (send_dl).
     int read_core = -1;
     int read_priority = 0;            // the reader's thread priority, 0 the gfx thread's
-    int sep_slider = 25;             // 0..100 (the desktop stops at 50), x0.002 = per-eye separation (fraction of half width)
+    int sep_slider = 25;             // 0..300 (the desktop stops at 50), x0.002 = per-eye separation (fraction of half width)
     int convergence_hundredths = 600; // 10..2000, x0.2 = world units
     int hud_depth = 50;               // 0..100, 50 = screen plane
     // The crosshair (a draw classify_frame takes for the reticle): 0 at the
@@ -476,6 +476,12 @@ struct Settings {
     bool auto_convergence = true;
     int comfort_target = 0;           // auto-convergence pop-out budget, thousandths of width (-20..30)
     bool hud_on_bottom = true;        // the HUD row (with RenderDesc::hud_on_bottom_supported): the touch screen
+    // 2D at 800 px (the 3D page): while the 3D effect is off, the top screen
+    // in its 800x240 mode, twice the columns, the 3D eyes' targets taken
+    // together. Read each frame. wide_2d_unsupported: set by the platform on
+    // an Old 2DS, whose screen has no such mode.
+    int wide_2d = 0;
+    bool wide_2d_unsupported = false;
     bool show_fps = true;
     // Ghost reduction, the desktop's anti-crosstalk range compression (only
     // while 3D is on): contrast squeezes each eye towards mid-grey, the black

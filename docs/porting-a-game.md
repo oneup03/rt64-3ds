@@ -1218,6 +1218,21 @@ Old 3DS clock). It still has 3 cores and 124 MB, so it flatters a real Old 3DS.
   16 MB ROM there with RDRAM cut to 12 MB and 5 MB of rest; Banjo (16 MB of
   RDRAM, 12 MB of rest) and DK64 (32 MB ROM) stream. Every ROM read the
   runtime makes goes through it.
+- **Finding the ROM** (`rom_find.cpp`). Players put it in place by hand,
+  and the DK64 reports were a byte-swapped dump renamed to .z64 (which the
+  desktop's ROM picker converts), the right file under another name (its
+  download's, or `DK64.z64.z64` from a Windows that hides extensions), an
+  unzip's own folder one level down, an archive renamed rather than
+  extracted, or another version. Before the runtime's hash check,
+  `rom_prepare` converts a .v64 or .n64 `<game_id>.z64` in place, and
+  when there is none, takes a file of the game (its header's internal
+  name) from the game's folder, the folders in it, `sdmc:/3ds` or the
+  card's root whose hash as a .z64 is the game's, and moves it there. When
+  the check still fails, `rom_explain` says why on the touch screen and in
+  the log: no file, an archive, not an N64 ROM, another game, another
+  region (`GameDesc::rom_code`, the header's game code, "NDOE" for DK64
+  US), not whole megabytes, or the right version but other contents; then
+  the other files in the folder, then `GameDesc::rom_hint`.
 
 ### Threads, and fatal errors
 
@@ -1566,14 +1581,15 @@ library's keys:
 
 | key | default | row | read by |
 |---|---|---|---|
-| `separation`, `convergence_tenths`, `hud_depth`, `auto_convergence`, `comfort_target`, `stereo_ghost_contrast`, `stereo_ghost_black_floor` | 25, 60, 50, 1, 0, 100, 0 (the games set their own) | 3D page | the gfx thread each frame |
+| `separation`, `convergence_tenths`, `hud_depth`, `auto_convergence`, `comfort_target`, `stereo_ghost_contrast`, `stereo_ghost_black_floor` | 25 (0-300 %), 60, 50, 1, 0, 100, 0 (the games set their own) | 3D page | the gfx thread each frame |
+| `wide_2d` | 0; 1: while the 3D effect is off, the top screen at 800x240 (its two eyes' targets are one 240x800 block, `make_eye_block`; frames that copy themselves mid-frame stay at 400). No row on an Old 2DS | 3D page (2D at 800 px) | the gfx thread each frame (`want_wide`), the screen's mode at each frame's end (`apply_top_mode`) |
 | `stick_deadzone`, `cstick_deadzone`, `cstick_up`, `cstick_down`, `cstick_camera` | 5, 20, 1, 1, 1 (`cstick_camera` only with `GameDesc::cstick_camera_hold`; with `cstick_camera_analog_x` its left and right press nothing and the game reads them, `recomp3ds::cstick_camera_analog()`: Goemon's analog camera). The C-Stick's rows on a New 3DS only: an Old 3DS has no C-Stick, settings.ini only there | Controls | `input_set_*` |
 | `button_a`, `button_b`, `button_x`, `button_y`, `button_l`, `button_r`, `button_zl`, `button_zr`, `button_dup`, `button_ddown`, `button_dleft`, `button_dright` | the N64 button each 3DS button presses, an index into `kN64ChoiceButtons` (0 none, then A, B, Z, L, R, the D-pad's four, the C buttons' four; START stays on START); the defaults are the game's `button_map`. ZL and ZR rows on a New 3DS only. A key a mod mode's map (`input_set_map`) gives other buttons than the game's own map follows that map instead | Controls | `input_set_user_buttons` |
 | `view_model_conv_tenths` | the game's `RenderDesc::view_model_conv` in tenths (1-50): a first-person model's convergence in its own camera's units (`StereoClass::ViewModel`); higher brings it further out of the screen | 3D (only with `RenderDesc::view_model_row`, the row's label: Banjo-Tooie's "Gun convergence") | `Settings::view_model_conv_tenths`, each frame |
 | `aim_eye` | 0 both, 1 left, 2 right: the eye that sees the frame as the game drew it while the frame aims (`RenderDesc::aim_eye_row`) | 3D (only with `RenderDesc::aim_eye_row`: Banjo-Tooie's "Aiming eye") | `Settings::aim_eye`, each frame |
 | `crosshair` | 0: the crosshair (the reticle classify_frame finds) at the depth under it, holding the last finite depth over open sky or nothing drawn (the screen's plane before the first); 1: at the HUD's depth (`hud_depth`) | 3D (not with `RenderDesc::crosshair_row` off: Goemon) | `Settings::crosshair_hud` |
 | (Reset controls) | not saved: a first press arms it, a second puts every Controls row back to its default (the game's, before `settings.ini`) | Controls | |
-| `brightness_top`, `brightness_bottom` | 0 (the system's level, left alone); 1-5 the system's levels (gsp::Lcd), set again after the HOME Menu and sleep | Game | `GSPLCD_SetBrightness` |
+| `brightness_top`, `brightness_bottom` | 0 (the system's level, left alone); 1-5 the system's levels (gsp::Lcd), set again after the HOME Menu and sleep, the system's back at exit | Game | `GSPLCD_SetBrightness` |
 | `touch_button_1`, `touch_button_2` | 0 (none): the player's touch buttons, any N64 button each, at the top of the touch grid's right column ahead of a game's buttons | Controls | `touch_pad_set_user` |
 | `audio_mode` | 1 (Low priority) on an Old 3DS, 2 (High priority) on a New 3DS; 0 is Off. An older settings.ini's `audio=0` stays Off | Game | `audio_set_enabled`, `audio_set_high_priority` (the preemption gate: see "Preemption") |
 | `perf_monitor` | 1 (0 for a game with `RenderDesc::hud_on_bottom_supported`, whose HUD the text would cover): the touch screen's game name, frame rate and SELECT hint; 0: none of them (the touch buttons, alerts and the menu stay), and no load monitor idle threads (`loadmon_want`; kept for `dbg_profile` 2 or 3), so the stats lines read the cores' loads as -1 | Game | `settings_perf_monitor` |

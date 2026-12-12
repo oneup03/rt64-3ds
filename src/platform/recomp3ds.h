@@ -81,6 +81,10 @@ struct GameDesc {
     // Shown when <game_id>.z64 is missing or not the ROM the game needs:
     // where it comes from (a game whose ROM is made on a PC says how).
     const char* rom_hint = nullptr;
+    // The header's game code (bytes 0x3B-0x3E) of the ROM the hash is
+    // (DK64 US: "NDOE"), so a ROM of another region is named as one
+    // (rom_find.cpp); nullptr: not told apart from a damaged one.
+    const char* rom_code = nullptr;
     // Whether the runtime makes the mods folder (sdmc:/3ds/<sd_dir>/mods/)
     // for the player's .nrm files and game modes' ROMs. A game whose mods
     // are all built in (Dinosaur Planet: Dinomod Enhanced, its data in the

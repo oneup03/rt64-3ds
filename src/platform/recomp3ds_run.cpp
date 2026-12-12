@@ -372,6 +372,7 @@ void set_rosalina_menu_shut(bool shut) {
     recomp3ds::dsp_synth_shutdown();
     recomp3ds::audio_shutdown();
     old3ds_quiet_end();
+    recomp3ds::settings_restore_brightness();
     if (g_no_home_menu) restart_into_home_menu();
     gfxExit();
     osSetSpeedupEnable(false);             // hand the system back at the clock it had
@@ -1215,6 +1216,9 @@ int recomp3ds::run(const GameDesc& desc) {
         fprintf(stderr, "recomp3ds: audio %s priority (preempting under %d ms when high)\n", g_audio_high_priority ? "high" : "low or off",
                 g_preempt_audio_ms);
     }
+    // A ROM left under another name or in another byte order put in place
+    // before anything reads it.
+    recomp3ds::rom_prepare(g_base_path, desc);
     {
         // The ROM in memory, or read from the SD card as the game needs it:
         // the game's choice for this console (GameDesc::rom_new3ds /
@@ -1350,15 +1354,8 @@ int recomp3ds::run(const GameDesc& desc) {
     cfg.message_queue_control.requeue_timer = false;
 
     if (!recomp::is_rom_valid(desc.game_id)) {
-        char rom_path[192];
-        snprintf(rom_path, sizeof(rom_path), "%s/%s.z64", g_base_path, (const char*)desc.game_id.c_str());
-        struct stat st;
-        const bool present = stat(rom_path, &st) == 0;
-        if (present) recomp3ds::screen_printf("\n%s is not the ROM this game needs (another version, or damaged).\n", rom_path);
-        else recomp3ds::screen_printf("\nNo ROM: put it at %s\n", rom_path);
-        if (desc.rom_hint != nullptr) recomp3ds::screen_printf("\n%s\n", desc.rom_hint);
+        recomp3ds::rom_explain(g_base_path, desc);
         recomp3ds::screen_printf("\nPress START to exit.\n");
-        fprintf(stderr, "recomp3ds: %s at %s\n", present ? "the wrong ROM (its hash)" : "no ROM", rom_path);
         while (recomp3ds::apt_main_loop()) {
             hidScanInput();
             if (hidKeysDown() & KEY_START) break;

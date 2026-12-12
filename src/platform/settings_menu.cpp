@@ -218,6 +218,9 @@ bool g_brightness_ours[2] = { false, false };   // a level of ours is on that sc
 const char* const kBrightnessNames[] = { "System", "1", "2", "3", "4", "5" };
 bool g_lcd_ready = false;
 aptHookCookie g_lcd_cookie;
+// Each screen's raw brightness before a level of ours went on (0: unread),
+// for the exit when the config block can't be read.
+u32 g_raw_before[2] = { 0, 0 };
 // The system's brightness level (1-5), or 0 when it can't be read.
 int system_brightness() {
     u8 blk[2] = {};
@@ -244,6 +247,9 @@ void set_brightness() {
         if (!g_lcd_ready) {
             if (R_FAILED(gspLcdInit())) { fprintf(stderr, "recomp3ds: gsp::Lcd unavailable: brightness stays the system's\n"); return; }
             g_lcd_ready = true;
+            for (int i = 0; i < 2; i++) {
+                if (R_FAILED(GSPLCD_GetBrightness(i == 0 ? GSPLCD_SCREEN_TOP : GSPLCD_SCREEN_BOTTOM, &g_raw_before[i]))) g_raw_before[i] = 0;
+            }
             fprintf(stderr, "recomp3ds: brightness: the system's level %d (0: unread)\n", system_brightness());
             aptHook(&g_lcd_cookie, [](APT_HookType type, void*) {
                 if (type == APTHOOK_ONRESTORE || type == APTHOOK_ONWAKEUP) set_brightness();
@@ -914,7 +920,19 @@ void recomp3ds::settings_menu_init(const char* base_path, const GameDesc& desc) 
     g_mod_game_id = desc.entry.mod_game_id;
     g_on_mod_switched = desc.on_mod_switched;
     g_on_mod_option_changed = desc.on_mod_option_changed;
-    add_row({ "separation", "3D depth", 0, 100, &st.sep_slider, nullptr, false, nullptr, nullptr, Page3D, 1, nullptr });
+    add_row({ "separation", "3D depth", 0, 300, &st.sep_slider, nullptr, false, "%", nullptr, Page3D, 1, nullptr });
+    // The top screen's 800-column mode while the 3D effect is off. An Old 2DS
+    // has no such mode: no row there.
+    {
+        u8 model = 0;
+        if (R_SUCCEEDED(cfguInit())) {
+            if (R_FAILED(CFGU_GetSystemModel(&model))) model = 0;
+            cfguExit();
+        }
+        st.wide_2d_unsupported = model == CFG_MODEL_2DS;
+    }
+    add_row({ "wide_2d", "2D at 800 px", 0, 1, &st.wide_2d, kOffOn, false, nullptr, nullptr,
+              st.wide_2d_unsupported ? recomp3ds::PageCount : Page3D, 1, nullptr });
     add_row({ "convergence_tenths", "Convergence", 1, 200, &g_conv_tenths, nullptr, true, nullptr, apply_conv, Page3D, 1, nullptr });
     add_row({ "hud_depth", "HUD depth", 0, 100, &st.hud_depth, nullptr, false, nullptr, nullptr, Page3D, 1, nullptr });
     // The crosshair at the depth under it (dynamic) or the HUD's (rt64_3ds::Settings::crosshair_hud).
@@ -1200,4 +1218,22 @@ void recomp3ds::settings_flush() {
     if (g_dirty) save();
     for (int i = 0; i < 75 && g_save_busy; i++) svcSleepThread(20 * 1000000ll);
     if (g_save_busy) fprintf(stderr, "recomp3ds: settings.ini still being written at exit\n");
+}
+
+// At exit: a screen at a level of ours gets the system's back (the HOME
+// Menu keeps whatever the screen has). The system's level from the config
+// block, else the raw brightness the screen had before ours.
+void recomp3ds::settings_restore_brightness() {
+    if (!g_lcd_ready) return;
+    aptUnhook(&g_lcd_cookie);
+    const int level = system_brightness();
+    for (int s = 0; s < 2; s++) {
+        if (!g_brightness_ours[s]) continue;
+        const u32 screen = s == 0 ? GSPLCD_SCREEN_TOP : GSPLCD_SCREEN_BOTTOM;
+        if (level > 0) GSPLCD_SetBrightness(screen, (u32)level);
+        else if (g_raw_before[s] != 0) GSPLCD_SetBrightnessRaw(screen, g_raw_before[s]);
+        g_brightness_ours[s] = false;
+    }
+    gspLcdExit();
+    g_lcd_ready = false;
 }

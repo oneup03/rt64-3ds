@@ -56,6 +56,7 @@ inline void flush_dcache(const void* p, size_t bytes) {
 // under g_readback_lock, which also keeps the GPU from refilling it
 // meanwhile. Linear layout as the screen's: pixel (x, y) at x * 240 + 239 - y.
 u16* g_readback[2] = { nullptr, nullptr };
+int g_readback_rows[2] = { 400, 400 };      // 800: read back from a frame at 800 columns (two rows a screen pixel)
 int g_readback_ready = -1;              // the buffer holding the last finished frame
 LightLock g_readback_lock;
 
@@ -1369,23 +1370,31 @@ private:
                           GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) | GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO);
         // Clears fill memory with the value as is: 16 bits of it for RGB565.
         eye_clear_ = color16_ ? 0x0000u : 0x000000FFu;
-        top_ = C3D_RenderTargetCreate(240, 400, eye_color, eye_depth);
+        // The eyes as the two halves of one 240x800 target (make_eye_block):
+        // the same VRAM as two of 240x400, and the whole of it a frame for
+        // the screen's 800-column mode (Settings::wide_2d). Two targets of
+        // their own when the block doesn't fit.
+        top_w_ = make_eye_block(eye_color, eye_depth, &top_, &top_r_);
+        if (top_w_ == nullptr) {
+            top_ = C3D_RenderTargetCreate(240, 400, eye_color, eye_depth);
+            top_r_ = top_ != nullptr ? C3D_RenderTargetCreate(240, 400, eye_color, eye_depth) : nullptr;
+        }
         if (top_ == nullptr) {
             fprintf(stderr, "rt64-3ds: render target creation failed\n");
             return;
         }
-        C3D_RenderTargetSetOutput(top_, GFX_TOP, GFX_LEFT, transfer_flags_);
+        set_output(GFX_LEFT, top_);
         // The right eye, drawn only while the 3D slider is up.
         // What the screen shows while the game has the video blanked (below).
         black_ = C3D_RenderTargetCreate(240, 400, eye_color, C3D_DEPTHTYPE(-1));
-        top_r_ = C3D_RenderTargetCreate(240, 400, eye_color, eye_depth);
-        if (top_r_ != nullptr) C3D_RenderTargetSetOutput(top_r_, GFX_TOP, GFX_RIGHT, transfer_flags_);
+        if (top_r_ != nullptr) set_output(GFX_RIGHT, top_r_);
         else fprintf(stderr, "rt64-3ds: no right-eye target (VRAM): stereo off\n");
-        cur_eye_[0] = last_eye_[0] = top_;
+        cur_eye_[0] = last_eye_[0] = last_game_eye_ = top_;
         cur_eye_[1] = last_eye_[1] = top_r_;
         if (rt64_3ds::render_desc().hud_on_bottom_supported) init_bottom();
-        fprintf(stderr, "rt64-3ds: eye targets: %s colour, %s depth (VRAM left %u KB)\n", color16_ ? "RGB565" : "RGBA8",
-                depth16_ ? "16-bit" : "24-bit + stencil", (unsigned)(vramSpaceFree() / 1024));
+        fprintf(stderr, "rt64-3ds: eye targets: %s colour, %s depth, %s (VRAM left %u KB)\n", color16_ ? "RGB565" : "RGBA8",
+                depth16_ ? "16-bit" : "24-bit + stencil", top_w_ != nullptr ? "one 240x800 block (2D at 800 px possible)" : "apart (no 2D at 800 px)",
+                (unsigned)(vramSpaceFree() / 1024));
         // The game frame's depth, copied by the GPU after its left eye's draws
         // (queue_depth_copy), for the depth reads (read_depth_zp): the CPU
         // reads VRAM slowly (the grid's 1200 texels took about a millisecond
@@ -1393,8 +1402,9 @@ private:
         // dbg_frame_trace_from / _count: a log line per replayed frame.
         frame_trace_first_ = rt64_3ds::settings().dbg_frame_trace_from;
         frame_trace_count_ = rt64_3ds::settings().dbg_frame_trace_count;
+        // Room for a wide frame's 800 rows when there can be one.
         depth_copy_bytes_ = C3D_CalcDepthBufSize(240, 400, eye_depth);
-        depth_copy_ = (u8*)linearAlloc(depth_copy_bytes_);
+        depth_copy_ = (u8*)linearAlloc(depth_copy_bytes_ * (top_w_ != nullptr ? 2 : 1));
         fprintf(stderr, "rt64-3ds: depth read %s\n", depth_copy_ != nullptr ? "from a GPU copy in linear memory" : "from VRAM");
         gfxSet3D(false);
 
@@ -1426,7 +1436,7 @@ private:
             start_presenter();
         }
         LightLock_Init(&g_readback_lock);
-        for (int i = 0; i < 2; i++) g_readback[i] = (u16*)linearAlloc(240 * 400 * sizeof(u16));
+        for (int i = 0; i < 2; i++) g_readback[i] = (u16*)linearAlloc(240 * (top_w_ != nullptr ? 800 : 400) * sizeof(u16));
         if (vbo_[0] == nullptr || vbo_[1] == nullptr) {
             fprintf(stderr, "rt64-3ds: vertex buffer allocation failed\n");
             return;
@@ -1648,8 +1658,10 @@ private:
                                             !g_shot_request && !frame_.snapshot_request && !vi_blanked_ && !rt64_3ds::keeping_frames());
         if (inb_pending_ && !defer) flush_pending_inbetween();
         const int set = (double_eyes_ && inbetween) ? 1 : 0;
-        cur_eye_[0] = set != 0 ? inb_l_ : top_;
-        cur_eye_[1] = set != 0 ? inb_r_ : top_r_;
+        frame_wide_ = want_wide();
+        set_wide_[set] = frame_wide_;
+        cur_eye_[0] = set != 0 ? (frame_wide_ ? inb_w_ : inb_l_) : (frame_wide_ ? top_w_ : top_);
+        cur_eye_[1] = frame_wide_ ? nullptr : set != 0 ? inb_r_ : top_r_;
         if (pair_ && !inbetween) pair_frames_++;
         if (defer) {
             // The game's frame recorded before its in-betweens (send_dl,
@@ -2060,6 +2072,7 @@ private:
         // A game frame's depth, copied once its left eye's draws are queued
         // (the next game frame reads it).
         if (pass == 0 && !inbetween) {
+            if (!offscreen_frame) depth_rows_ = cur_eye_[0]->frameBuf.height;    // read in VRAM when not copied
             depth_copy_ready_ = depth_copy_ != nullptr && !offscreen_frame;
             if (depth_copy_ready_) {
                 if (!eye_replay) close_segment();
@@ -2074,7 +2087,7 @@ private:
             fprintf(stderr, "rt64-3ds: trace frame %u: %s %zu draws (%d issued, %zu verts), cimg %06x w%u, snapshot req %d store %02x, offscreen %d, fill_skip %d, eyes %d, geo %dx%d, eye set %d, blanked %d\n",
                     frames_, inbetween ? "inb" : "game", frame_.draws.size(), dbg_issued, n, frame_.color_image, frame_.color_width,
                     frame_.snapshot_request ? 1 : 0, frame_.snapshot_store, offscreen_frame ? 1 : 0, fill_skip, eyes, geo_.w, geo_.h,
-                    cur_eye_[0] == top_ ? 0 : 1, vi_blanked_ ? 1 : 0);
+                    (cur_eye_[0] == top_ || cur_eye_[0] == top_w_) ? 0 : 1, vi_blanked_ ? 1 : 0);
         }
         {
             u64 tl1 = svcGetSystemTick();
@@ -2094,6 +2107,7 @@ private:
         g_stats.tris = (int)(frame_.verts.size() / 3);
         if (!not_shown) presented_++;
         if (!offscreen_frame) { last_eye_[0] = cur_eye_[0]; last_eye_[1] = cur_eye_[1]; }
+        if (!offscreen_frame && !inbetween) last_game_eye_ = cur_eye_[0];
         if (record_only_) {
             // The in-betweens are drawn next; hand_off_recorded() does this
             // frame's bookkeeping and hands it over after them.
@@ -2167,6 +2181,7 @@ private:
             if (cur_eye_[1] != nullptr) cur_eye_[1]->used = false;
         }
         else if (kind != Present::Normal) wait_present_slot();
+        apply_top_mode();
         u64 te0 = svcGetSystemTick();
         C3D_FrameEnd(GX_CMDLIST_FLUSH);     // (see the in-between's above)
         acc_end_ += svcGetSystemTick() - te0;
@@ -2279,6 +2294,7 @@ private:
                 const u64 w0 = svcGetSystemTick();
                 for (int i = 0; i < 400 && gspIsPresentPending(GSP_SCREEN_TOP); i++) svcSleepThread(100000);
                 const u64 w1 = svcGetSystemTick();
+                self->apply_top_mode();
                 C3D_FrameEnd(GX_CMDLIST_FLUSH);
                 self->presenter_wait_us_ += (uint32_t)((w1 - w0) * 1000000ull / SYSCLOCK_ARM11);
             }
@@ -2328,9 +2344,10 @@ private:
         { Waiting gw(g_wait_gpu, "C3D_FrameBegin, the frame's draws (presenter)"); C3D_FrameBegin(0); }
         const u64 t2 = svcGetSystemTick();
         link_eyes(0);
-        top_->used = true;
-        if (job_stereo_ && top_r_ != nullptr) top_r_->used = true;
+        linked_[GFX_LEFT]->used = true;
+        if (job_stereo_ && linked_[GFX_RIGHT] != nullptr) linked_[GFX_RIGHT]->used = true;
         job_draw_gpu_ms_ = C3D_GetDrawingTime();
+        apply_top_mode();
         // The transfers read the eyes in VRAM: no data cache to flush.
         C3D_FrameEnd(GX_CMDLIST_FLUSH);
         presenter_wait_us_ += (uint32_t)((w1 - w0) * 1000000ull / SYSCLOCK_ARM11);
@@ -2348,8 +2365,13 @@ private:
         LightEvent_Signal(&inb_free_);         // its vertices are read
         inb_fb_ = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr);
         link_eyes(1);
-        inb_l_->used = true;
-        if (stereo && inb_r_ != nullptr) inb_r_->used = true;
+        // (Not while the video is blanked: the black target stays linked,
+        // and the screen keeps what it has.)
+        if (!vi_blanked_) {
+            linked_[GFX_LEFT]->used = true;
+            if (stereo && linked_[GFX_RIGHT] != nullptr) linked_[GFX_RIGHT]->used = true;
+        }
+        apply_top_mode();
         // The transfers read the eyes in VRAM: no data cache to flush.
         C3D_FrameEnd(GX_CMDLIST_FLUSH);
         return draws_ms;
@@ -2902,17 +2924,20 @@ private:
         const u32 kFlags = GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
                            GX_TRANSFER_IN_FORMAT(color16_ ? GX_TRANSFER_FMT_RGB565 : GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB5A1) |
                            GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO);
+        // A frame at 800 columns whole (g_readback has the room when there can be one).
+        const int rows = snapshot_source()->frameBuf.height;
         {
             Waiting gw(g_wait_gpu, "C3D_SyncDisplayTransfer, the read-back");
-            C3D_SyncDisplayTransfer((u32*)snapshot_source()->frameBuf.colorBuf, GX_BUFFER_DIM(240, 400),
-                                    (u32*)g_readback[next], GX_BUFFER_DIM(240, 400), kFlags);
+            C3D_SyncDisplayTransfer((u32*)snapshot_source()->frameBuf.colorBuf, GX_BUFFER_DIM(240, rows),
+                                    (u32*)g_readback[next], GX_BUFFER_DIM(240, rows), kFlags);
         }
+        g_readback_rows[next] = rows;
         readback_next_ = next;
         return true;
     }
     void finish_readback() {
         // Done now (C3D_FrameBegin waited); drop any stale cached lines.
-        GSPGPU_InvalidateDataCache(g_readback[readback_next_], 240 * 400 * sizeof(u16));
+        GSPGPU_InvalidateDataCache(g_readback[readback_next_], 240 * g_readback_rows[readback_next_] * sizeof(u16));
         LightLock_Lock(&g_readback_lock);
         g_readback_ready = readback_next_;
         LightLock_Unlock(&g_readback_lock);
@@ -2944,7 +2969,8 @@ private:
     // The eye a snapshot copies: the last presented frame's, which with
     // double eyes is the last game frame's (the in-betweens draw into their
     // own set; the game reads the frame it drew, not what was shown between).
-    C3D_RenderTarget* snapshot_source() const { return double_eyes_ ? top_ : last_eye_[0]; }
+    C3D_RenderTarget* snapshot_source() const { return double_eyes_ ? last_game_eye_ : last_eye_[0]; }
+    C3D_RenderTarget* last_game_eye_ = nullptr; // the last game frame's left eye (top_, or top_w_ at 800 columns)
     void copy_snapshot() {
         const uint8_t store = frame_.snapshot_store != 0 ? frame_.snapshot_store : 1;
         for (int slot = 0; slot < rt64_3ds::kMaxSnapshots; slot++) {
@@ -2954,8 +2980,27 @@ private:
         }
     }
 
+    // A frame at 800 columns goes whole into a texture twice as tall
+    // (256x1024, in linear memory: VRAM has no room for it): its rows are
+    // where the 400-row frame's would be in a 256x512 one, scaled, so the
+    // draws' texture coordinates stay as they are (snapshot_uv).
+    C3D_Tex snapshot_wide_[rt64_3ds::kMaxSnapshots]{};
+    bool snap_wide_[rt64_3ds::kMaxSnapshots] = {};  // the slot's last copy is in snapshot_wide_
+    C3D_Tex* snapshot_tex(int slot) { return snap_wide_[slot] ? &snapshot_wide_[slot] : &snapshot_[slot]; }
+
     void copy_snapshot_to(int slot) {
         last_snap_slot_ = slot;
+        const u32 rows = snapshot_source()->frameBuf.height;
+        if (rows == 800 && snapshot_wide_[slot].data == nullptr) {
+            if (C3D_TexInit(&snapshot_wide_[slot], 256, 1024, color16_ ? GPU_RGB565 : GPU_RGBA8)) {
+                C3D_TexSetFilter(&snapshot_wide_[slot], GPU_LINEAR, GPU_LINEAR);
+                C3D_TexSetWrap(&snapshot_wide_[slot], GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+            }
+            fprintf(stderr, "rt64-3ds: snapshot texture %d for frames at 800 columns %s (linear free %u KB)\n", slot,
+                    snapshot_wide_[slot].data != nullptr ? "made" : "FAILED", (unsigned)(linearSpaceFree() / 1024));
+        }
+        snap_wide_[slot] = rows == 800 && snapshot_wide_[slot].data != nullptr;
+        C3D_Tex* dst_tex = snapshot_tex(slot);
         {
             // Outside a frame (C3D_SyncTextureCopy then waits for the last
             // frame's GPU work and starts the copy, and the next
@@ -2977,7 +3022,7 @@ private:
                 {
                     Waiting gw(g_wait_gpu, "C3D_SyncTextureCopy, a snapshot");
                     C3D_SyncTextureCopy((u32*)snapshot_source()->frameBuf.colorBuf, GX_BUFFER_DIM(row / 16, 0),
-                                        (u32*)snapshot_[slot].data, GX_BUFFER_DIM(row / 16, gap / 16), 240 * 400 * bpp,
+                                        (u32*)dst_tex->data, GX_BUFFER_DIM(row / 16, gap / 16), 240 * (snap_wide_[slot] ? 800 : 400) * bpp,
                                         kTextureCopyMode);
                 }
             }
@@ -2985,7 +3030,7 @@ private:
             // Checked once the copy has finished: out of a frame citro3d
             // returns before it does on the console (gspWaitForPPF sees the
             // last frame's display transfer); C3D_FrameBegin waits for it.
-            check_snapshot_ = snapshots_ <= 3;
+            check_snapshot_ = snapshots_ <= 3 && !snap_wide_[slot];
         }
     }
 
@@ -3128,7 +3173,7 @@ private:
         float us = 1.0f, vs = 1.0f, us1 = 1.0f, vs1 = 1.0f;
         for (int t = 0; t < 2; t++) {
             bool bound = false;
-            C3D_Tex* snap = d.tex[t].snapshot ? &snapshot_[d.tex[t].snap_slot < rt64_3ds::kMaxSnapshots ? d.tex[t].snap_slot : 0] : nullptr;
+            C3D_Tex* snap = d.tex[t].snapshot ? snapshot_tex(d.tex[t].snap_slot < rt64_3ds::kMaxSnapshots ? d.tex[t].snap_slot : 0) : nullptr;
             if (d.tex[t].valid && snap != nullptr && snap->data != nullptr) {
                 if (last_tex_[t] != snap) {
                     C3D_TexBind(t, snap);
@@ -3372,12 +3417,14 @@ private:
         // screen's left edge to framebuffer y = 400: both axes run backwards.
         // The frame copy holds the eye kFrameRowOffset rows up.
         const u32 fy = frame_viewport_ ? kFrameRowOffset : 0;
+        // A frame at 800 columns (2D at 800 px): two rows a screen pixel.
+        const u32 k = !frame_viewport_ && frame_wide_ ? 2 : 1;
         // An empty scissor draws nothing, as on the N64 (Goemon's Impact
         // battles keep the sky's below the letterbox's top: bottom above
         // top). citro3d stores right - 1 and bottom - 1, so (0, 0, 0, 0)
         // wrapped to the whole target: one pixel past any target instead.
         if (x1 <= x0 || y1 <= y0) C3D_SetScissor(GPU_SCISSOR_NORMAL, 1023, 1023, 1024, 1024);
-        else C3D_SetScissor(GPU_SCISSOR_NORMAL, (u32)(240 - y1), (u32)(400 - x1) + fy, (u32)(240 - y0), (u32)(400 - x0) + fy);
+        else C3D_SetScissor(GPU_SCISSOR_NORMAL, (u32)(240 - y1), (u32)(400 - x1) * k + fy, (u32)(240 - y0), (u32)(400 - x0) * k + fy);
         prof_[2] += tick() - tp2;
     }
 
@@ -3513,7 +3560,11 @@ public:
         if (frame != nullptr) {
             memcpy(frame, kHeader, sizeof(kHeader) - 1);
             uint8_t* o = frame + sizeof(kHeader) - 1;
-            for (int r = 0; r < 400; r++) {
+            // A frame at 800 columns: every other one (the host's reference
+            // is 400 wide).
+            const int k = last_eye_[0]->frameBuf.height / 400;
+            for (int sr = 0; sr < 400; sr++) {
+                const int r = sr * k;
                 for (int c = 0; c < 240; c++) {
                     uint32_t tile = (uint32_t)(r >> 3) * 30 + (uint32_t)(c >> 3);
                     uint32_t m = (c & 1) | ((r & 1) << 1) | ((c & 2) << 1) | ((r & 2) << 2) | ((c & 4) << 2) | ((r & 4) << 3);
@@ -3528,9 +3579,10 @@ public:
             if (FILE* f = rt64_3ds::data_fopen("gfx_readback.ppm", "wb")) {
                 fprintf(f, "P6\n400 240\n255\n");
                 const u16* src = g_readback[g_readback_ready];
+                const int k = g_readback_rows[g_readback_ready] / 400;
                 for (int sy = 0; sy < 240; sy++) {
                     for (int sx = 0; sx < 400; sx++) {
-                        const u16 p = src[sx * 240 + 239 - sy];
+                        const u16 p = src[sx * k * 240 + 239 - sy];
                         const uint8_t rgb[3] = { (uint8_t)(((p >> 11) & 31) * 255 / 31), (uint8_t)(((p >> 6) & 31) * 255 / 31), (uint8_t)(((p >> 1) & 31) * 255 / 31) };
                         fwrite(rgb, 1, 3, f);
                     }
@@ -3625,7 +3677,13 @@ public:
             };
         };
         const char* suffix[3] = { "_top.bmp", "_top_right.bmp", "_bottom.bmp" };
-        job->file[0] = make_bmp(400, 240, &job->bytes[0], eye(last_eye_[0]));
+        if (last_eye_[0]->frameBuf.height == 800) {
+            // A frame at 800 columns: 800x480, each row twice, so the
+            // picture keeps the screen's shape with square pixels.
+            auto wide = eye(last_eye_[0]);
+            job->file[0] = make_bmp(800, 480, &job->bytes[0], [wide](int x, int y, uint8_t* rgb) { wide(x, y / 2, rgb); });
+        }
+        else job->file[0] = make_bmp(400, 240, &job->bytes[0], eye(last_eye_[0]));
         if (s3d_on_ && last_eye_[1] != nullptr) job->file[1] = make_bmp(400, 240, &job->bytes[1], eye(last_eye_[1]));
         {
             // The touch screen: libctru's framebuffer, linear, tilted like
@@ -3733,7 +3791,9 @@ public:
     float read_depth_zp(int sx, int sy) const {
         if (sx < 0) sx = 0; if (sx > 399) sx = 399;
         if (sy < 0) sy = 0; if (sy > 239) sy = 239;
-        const int r = sx, c = 239 - sy;
+        // A frame at 800 columns: the first of the screen pixel's two rows
+        // (its depth starts where top_'s does: the block's first half).
+        const int r = sx * (int)(depth_rows_ / 400), c = 239 - sy;
         const uint32_t tile = (uint32_t)(r >> 3) * 30 + (uint32_t)(c >> 3);
         const uint32_t mo = (c & 1) | ((r & 1) << 1) | ((c & 2) << 1) | ((r & 2) << 2) | ((c & 4) << 2) | ((r & 4) << 3);
         const void* buf = depth_read_ != nullptr ? depth_read_ : top_->frameBuf.depthBuf;
@@ -3752,7 +3812,7 @@ public:
         // The last game frame's copy (written by the GPU: dropped from
         // this core's cache first), else its eye in VRAM.
         if (depth_copy_ != nullptr && depth_copy_ready_) {
-            svcInvalidateProcessDataCache(CUR_PROCESS_HANDLE, (u32)depth_copy_, depth_copy_bytes_);
+            svcInvalidateProcessDataCache(CUR_PROCESS_HANDLE, (u32)depth_copy_, depth_copy_bytes_ * (depth_rows_ / 400));
             depth_read_ = depth_copy_;
         }
         else depth_read_ = nullptr;
@@ -3872,15 +3932,11 @@ public:
         g_progress.blanked = blanked ? 1 : 0;
         fprintf(stderr, "rt64-3ds: video %s at frame %u\n", blanked ? "blanked" : "shown", frames_);
         if (blanked) {
-            C3D_RenderTargetSetOutput(black_, GFX_TOP, GFX_LEFT, transfer_flags_);
-            if (top_r_ != nullptr) C3D_RenderTargetSetOutput(nullptr, GFX_TOP, GFX_RIGHT, transfer_flags_);
+            set_output(GFX_LEFT, black_);
+            set_output(GFX_RIGHT, nullptr);
             linked_set_ = -1;
         }
-        else {
-            C3D_RenderTargetSetOutput(top_, GFX_TOP, GFX_LEFT, transfer_flags_);
-            if (top_r_ != nullptr) C3D_RenderTargetSetOutput(top_r_, GFX_TOP, GFX_RIGHT, transfer_flags_);
-            linked_set_ = 0;
-        }
+        else link_eyes(0);
     }
 
     // ---- stereo (see rt64_3ds_stereo.h)
@@ -3889,9 +3945,9 @@ public:
         const rt64_3ds::Settings& st = rt64_3ds::settings();
         slider_ = osGet3DSliderState();
         sf.sep = (float)st.sep_slider * 0.002f * slider_ * st.slider_gain;
-        sf.on = top_r_ != nullptr && slider_ > 0.001f && sf.sep > 0.0f && !vi_blanked_;
+        sf.on = top_r_ != nullptr && slider_ > 0.001f && sf.sep > 0.0f && !vi_blanked_ && !frame_wide_;
         if (sf.on != s3d_on_) {
-            gfxSet3D(sf.on);
+            // The screen's mode follows at the frame's end (apply_top_mode).
             s3d_on_ = sf.on;
             fprintf(stderr, "rt64-3ds: 3D %s (slider %.2f, separation %d, blanked %d)\n", sf.on ? "on" : "off", slider_, st.sep_slider, (int)vi_blanked_);
         }
@@ -4598,10 +4654,14 @@ public:
         if (presenter_ == nullptr) why = "no presenter thread";
         else if ((dbuf_ = (u32*)linearAlloc(kDeferBytes)) == nullptr) why = "no linear memory for the command buffer";
         else {
-            inb_l_ = C3D_RenderTargetCreate(240, 400, color, depth);
-            if (inb_l_ != nullptr && top_r_ != nullptr) inb_r_ = C3D_RenderTargetCreate(240, 400, color, depth);
+            // As the game frame's eyes: one block when theirs is one.
+            if (top_w_ != nullptr) inb_w_ = make_eye_block(color, depth, &inb_l_, &inb_r_);
+            if (inb_w_ == nullptr) {
+                inb_l_ = C3D_RenderTargetCreate(240, 400, color, depth);
+                if (inb_l_ != nullptr && top_r_ != nullptr) inb_r_ = C3D_RenderTargetCreate(240, 400, color, depth);
+            }
             if (inb_l_ == nullptr || (top_r_ != nullptr && inb_r_ == nullptr)) {
-                if (inb_l_ != nullptr) C3D_RenderTargetDelete(inb_l_);
+                if (inb_w_ == nullptr && inb_l_ != nullptr) C3D_RenderTargetDelete(inb_l_);
                 inb_l_ = nullptr;
                 why = "no VRAM for the in-betweens' eye targets";
             }
@@ -4621,13 +4681,93 @@ public:
         start_builder();
     }
 
-    // The screen's outputs follow the set the frame draws into (double eyes;
-    // in a frame, where citro3d does not wait for the GPU to relink).
+    // The screen's outputs follow the set the frame draws into (double eyes)
+    // and its width (2D at 800 px: the set's whole block on the left output,
+    // nothing on the right); in a frame, where citro3d does not wait for the
+    // GPU to relink.
     void link_eyes(int set) {
-        if (!double_eyes_ || vi_blanked_ || linked_set_ == set) return;
-        C3D_RenderTargetSetOutput(set != 0 ? inb_l_ : top_, GFX_TOP, GFX_LEFT, transfer_flags_);
-        if (top_r_ != nullptr) C3D_RenderTargetSetOutput(set != 0 ? inb_r_ : top_r_, GFX_TOP, GFX_RIGHT, transfer_flags_);
+        if (vi_blanked_) return;
+        C3D_RenderTarget* l = set != 0 ? (set_wide_[1] ? inb_w_ : inb_l_) : (set_wide_[0] ? top_w_ : top_);
+        C3D_RenderTarget* r = set_wide_[set != 0 ? 1 : 0] ? nullptr : set != 0 ? inb_r_ : top_r_;
+        if (l == nullptr) return;
+        set_output(GFX_LEFT, l);
+        set_output(GFX_RIGHT, r);
         linked_set_ = set;
+    }
+    // C3D_RenderTargetSetOutput for the top screen, remembering what each
+    // side has (apply_top_mode reads it).
+    C3D_RenderTarget* linked_[2] = {};          // the top screen's left and right outputs
+    void set_output(gfx3dSide_t side, C3D_RenderTarget* t) {
+        if (linked_[side] == t) return;
+        C3D_RenderTargetSetOutput(t, GFX_TOP, side, transfer_flags_);
+        linked_[side] = t;
+    }
+
+    // ---- 2D at 800 px (Settings::wide_2d).
+    // One 240x800 target whose halves are two 240x400 targets of their own:
+    // 400 rows of 8x8 tiles end exactly halfway through its colour and its
+    // depth. The halves own nothing; the block is never freed (nor are the
+    // eyes). Null when it doesn't fit.
+    static C3D_RenderTarget* make_eye_block(GPU_COLORBUF color, GPU_DEPTHBUF depth, C3D_RenderTarget** left, C3D_RenderTarget** right) {
+        C3D_RenderTarget* w = C3D_RenderTargetCreate(240, 800, color, C3D_DEPTHTYPE(depth));
+        if (w == nullptr) return nullptr;
+        C3D_RenderTarget* half[2] = {};
+        for (int i = 0; i < 2; i++) {
+            C3D_Tex view{};
+            view.data = (u8*)w->frameBuf.colorBuf + (size_t)i * C3D_CalcColorBufSize(240, 400, color);
+            view.width = 240;
+            view.height = 400;
+            view.fmt = (GPU_TEXCOLOR)color;     // the colour buffer's formats have the textures' numbers
+            half[i] = C3D_RenderTargetCreateFromTex(&view, GPU_TEXFACE_2D, 0, C3D_DEPTHTYPE(-1));
+            if (half[i] == nullptr) {
+                if (half[0] != nullptr) C3D_RenderTargetDelete(half[0]);
+                C3D_RenderTargetDelete(w);
+                return nullptr;
+            }
+            C3D_FrameBufDepth(&half[i]->frameBuf, (u8*)w->frameBuf.depthBuf + (size_t)i * C3D_CalcDepthBufSize(240, 400, depth), depth);
+        }
+        *left = half[0];
+        *right = half[1];
+        return w;
+    }
+    C3D_RenderTarget* top_w_ = nullptr;         // top_ and top_r_ as one 240x800 target (make_eye_block), or null
+    C3D_RenderTarget* inb_w_ = nullptr;         // inb_l_ and inb_r_ likewise
+    bool frame_wide_ = false;                   // this frame draws into a block whole
+    bool set_wide_[2] = {};                     // the last frame drawn into each set (0 top_, 1 the in-betweens') did
+    // Whether this frame goes to the screen at 800 columns: asked for, the
+    // eyes a block, the 3D effect off (it wins: the slider is the player's
+    // say), the video shown, and no frame copy mid-frame (frame_tex_ holds
+    // 400 rows).
+    bool want_wide() const {
+        const rt64_3ds::Settings& st = rt64_3ds::settings();
+        if (st.wide_2d == 0 || st.wide_2d_unsupported || top_w_ == nullptr || (double_eyes_ && inb_w_ == nullptr)) return false;
+        if (vi_blanked_ || frame_.frame_sample_last >= 0) return false;
+        return top_r_ == nullptr || st.sep_slider <= 0 || osGet3DSliderState() <= 0.001f;
+    }
+    // The screen's mode for the frame about to end: 800 columns when its
+    // left output is a block it drew, 3D when it drew a right eye, else 2D.
+    // libctru keeps one mode and reads it when the frame is presented
+    // (citro3d's queue-end callback, just after C3D_FrameBegin's wait can
+    // return): a change waits for the frame before to have been presented
+    // (the back buffer moves on then), so neither is shown in the other's
+    // mode. Called before each C3D_FrameEnd that sends the top screen a
+    // frame, on the thread that ends it.
+    int top_mode_ = 0;                          // 0 2D, 1 3D, 2 800 columns
+    const void* top_mode_fb_ = nullptr;         // the back buffer the last frame went to
+    void apply_top_mode() {
+        C3D_RenderTarget* l = linked_[GFX_LEFT];
+        C3D_RenderTarget* r = linked_[GFX_RIGHT];
+        const bool left = l != nullptr && l->used, right = r != nullptr && r->used;
+        if (!left && !right) return;
+        const int mode = left && l->frameBuf.height == 800 ? 2 : right ? 1 : 0;
+        if (mode != top_mode_) {
+            for (int i = 0; i < 200 && (const void*)gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr) == top_mode_fb_; i++) svcSleepThread(100000);
+            if (mode == 2) gfxSetWide(true);
+            else gfxSet3D(mode == 1);
+            fprintf(stderr, "rt64-3ds: top screen %s at frame %u\n", mode == 2 ? "800 columns (2D)" : mode == 1 ? "3D" : "2D", frames_);
+            top_mode_ = mode;
+        }
+        top_mode_fb_ = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr);
     }
 
     // Recording the game's frame of a pair without a frame of citro3d's
@@ -5096,15 +5236,19 @@ public:
 
     void queue_depth_copy() {
         const void* src = cur_eye_[0]->frameBuf.depthBuf;
+        // A frame at 800 columns copies its 800 rows (depth_copy_ has the room).
+        depth_rows_ = cur_eye_[0]->frameBuf.height;
+        const u32 bytes = depth_copy_bytes_ * (depth_rows_ / 400);
         if (deferring_) {
             DeferredOp op{ nullptr, 0, nullptr, C3D_CLEAR_ALL, 0 };
             op.copy_src = src;
             op.copy_dst = depth_copy_;
-            op.copy_bytes = depth_copy_bytes_;
+            op.copy_bytes = bytes;
             push_op(op);
         }
-        else copy_depth(src, depth_copy_, depth_copy_bytes_);
+        else copy_depth(src, depth_copy_, bytes);
     }
+    u32 depth_rows_ = 400;                      // the rows of the last game frame's depth (800: a frame at 800 columns)
     u8* depth_copy_ = nullptr;                  // the last game frame's depth (linear), or null: read VRAM
     u32 depth_copy_bytes_ = 0;
     bool depth_copy_ready_ = false;             // the last game frame queued its copy
@@ -5648,6 +5792,7 @@ bool rt64_3ds::read_back_frame(uint8_t* rdram, uint32_t fb_addr, uint32_t fb_wid
         return false;
     }
     const u16* src = g_readback[ready];
+    const int k = g_readback_rows[ready] / 400;                    // rows a screen pixel
     const rt64_3ds::ScreenGeometry geo = rt64_3ds::screen_geometry();
     for (int j = 0; j < h; j++) {
         const int ny = y + j;                                      // N64 pixel
@@ -5656,7 +5801,7 @@ bool rt64_3ds::read_back_frame(uint8_t* rdram, uint32_t fb_addr, uint32_t fb_wid
         for (int i = 0; i < w; i++) {
             const int sx = (int)geo.screen_x((float)(x + i) + 0.5f);
             if (sx < 0 || sx >= 400) continue;
-            const u16 p = src[sx * 240 + 239 - sy] | 1;
+            const u16 p = src[sx * k * 240 + 239 - sy] | 1;
             const uint32_t a = (fb_addr + ((uint32_t)ny * fb_width + (uint32_t)(x + i)) * 2) & 0xFFFFFE;
             *(u16*)(rdram + (a ^ 2)) = p;       // RDRAM halfwords sit at address ^ 2
         }

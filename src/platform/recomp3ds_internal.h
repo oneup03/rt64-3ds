@@ -135,6 +135,13 @@ namespace recomp3ds {
     // the log with stderr (log_init), so the runtime's diagnostic printf
     // lines ("Opening mod ...") don't stay on the screen.
     void screen_init(PrintConsole* console);
+    // The game's ROM before the runtime's hash check (rom_find.cpp): one in
+    // another byte order converted to .z64; when <game_id>.z64 is missing,
+    // a file of the game's whose hash is right moved there from the game's
+    // folder, a folder in it, sdmc:/3ds or the SD card's root. rom_explain
+    // writes why there is no valid ROM on the touch screen and in the log.
+    void rom_prepare(const char* base_path, const GameDesc& desc);
+    void rom_explain(const char* base_path, const GameDesc& desc);
     // The copy of the console's framebuffer the renderer's GPU reads while
     // it has the touch screen (screen_bottom_update), in linear memory:
     // taken at boot, before other threads allocate there (libctru's linear
@@ -229,6 +236,7 @@ namespace recomp3ds {
     int settings_debug_capture();       // settings.ini's dbg_capture: a SELECT hold saves a frame capture (1) or a pair (2)
     void settings_menu_redraw();        // after something else wrote over the console
     void settings_flush();              // write settings.ini now if a change is pending (at exit)
+    void settings_restore_brightness(); // the system's brightness back on a screen at a level of ours (at exit)
     u32  settings_menu_keys();          // 3DS keys the open menu keeps from the game
 
     void loadmon_start(unsigned core_mask);     // the cores to watch (bit n: core n)
