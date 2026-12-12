@@ -83,6 +83,8 @@ int main(int argc, char** argv) {
     }
     // RenderDesc::fix_rect_lr and merge_rect_slices (Goemon's settings).
     if (getenv("DL_RECT_PARITY")) { interp.set_fix_rect_lr(true); interp.set_merge_rect_slices(true); }
+    // RenderDesc::mid_frame_depth_clear (Banjo).
+    if (getenv("DL_DEPTH_CLEAR")) interp.set_mid_frame_depth_clear(true);
     // RenderDesc::scissor_edge_slack (Goemon: 5).
     if (const char* e = getenv("DL_SCISSOR_SLACK")) interp.set_scissor_edge_slack(atoi(e));
     // DL_AIM_HASH: the candidate reticles' texture hashes, as the console's

@@ -226,6 +226,12 @@ struct RenderDesc {
     // Games draw full-screen rectangles to x = 319 under a 320-wide scissor;
     // extended, they cover the width and are stretched over the wide screen.
     bool fix_rect_lr = false;
+    // Honour a fill of the whole depth buffer once the list has drawn on the
+    // screen, for a game that draws a picture over a scene that way
+    // (Banjo-Kazooie's photos in its ending and its picture puzzles: drawn
+    // without it, the scene hides them). Off: every such fill is taken as the
+    // frame's own clear, which the eyes get anyway. Smaller ones never count.
+    bool mid_frame_depth_clear = false;
     // Scissor edges (G_SETSCISSOR) within this many pixels of the frame's own
     // edges are taken as the frame's: the scissor then counts as covering the
     // width, and is opened to the wide screen. Goemon's files 22 and 23 set

@@ -1037,6 +1037,7 @@ struct Interpreter::Impl {
     bool cull_dl = true;               // RenderDesc::cull_dl: gSPCullDisplayList ends a list (cull_dl_test)
     bool no_near_clip = false;         // set_no_near_clip: a .NoN microcode (clip_tri)
     bool fix_rect_lr = false;          // RenderDesc::fix_rect_lr
+    bool mid_depth_clear = false;      // RenderDesc::mid_frame_depth_clear
     int scissor_slack = 0;             // RenderDesc::scissor_edge_slack
     bool merge_rect_slices = false;    // RenderDesc::merge_rect_slices
     uint32_t hud_camera_id = 0;        // RenderDesc::hud_camera_id (0 = none)
@@ -2504,6 +2505,13 @@ struct Interpreter::Impl {
         lrx += rshift;
         note_target(!textured);
         if (skim) return;
+        if (!textured && cimg_is_depth_memory()) {
+            // A depth clear: the target is cleared per frame, so only one of
+            // the whole buffer after the frame has drawn counts.
+            if (mid_depth_clear && cyc == 3 && (fill_word & 0xFFFCu) == 0xFFFCu && ulx <= 0.0f && uly <= 0.0f && lrx + 1.0f >= (float)screen_w &&
+                lry + 1.0f >= (float)screen_h && scissor[0] <= 0 && scissor[1] <= 0 && scissor[2] >= screen_w && scissor[3] >= screen_h) clear_screen_depth();
+            return;
+        }
         if (offscreen_target()) {
             // A copy of the front buffer into the storage: snapshot instead.
             if (textured) {
@@ -2523,7 +2531,6 @@ struct Interpreter::Impl {
             }
             if (cur_rtt < 0) return;
         }
-        if (!textured && cimg_is_depth_memory()) return;   // depth clear: the target is cleared per frame
         state_seq++;
         out->draws.emplace_back();
         DrawRecord& r = out->draws.back();
@@ -2663,6 +2670,37 @@ struct Interpreter::Impl {
         if (merge_rect_slices && plain_origins && cyc != 3 && cur_rtt < 0 && rect_aspect != kAspectAdjust) {
             rect_slices.push_back({ (uint32_t)(out->draws.size() - 1), ulx_n64, lrx_n64, uly, lry, stretch });
         }
+    }
+
+    // RenderDesc::mid_frame_depth_clear: the screen's depth to the far plane,
+    // unless nothing has written it since it last was.
+    void clear_screen_depth() {
+        bool written = false;
+        for (size_t i = out->draws.size(); i-- > 0 && !written;) {
+            const DrawRecord& d = out->draws[i];
+            if (d.kind == DrawRecord::DepthClear) return;
+            written = d.kind == DrawRecord::Tris && d.rtt < 0 && d.screen == 0 && (d.othermode_l & 0x20) != 0;
+        }
+        if (!written) return;
+        state_seq++;
+        out->draws.emplace_back();
+        DrawRecord& r = out->draws.back();
+        r.kind = DrawRecord::DepthClear;
+        r.first = (uint32_t)out->verts.size();
+        r.count = 6;
+        r.perspective = false;
+        r.scissor[0] = 0; r.scissor[1] = 0; r.scissor[2] = (int16_t)screen_w; r.scissor[3] = (int16_t)screen_h;
+        r.vp_za = 0.0f; r.vp_zb = 1.0f;         // the far plane, whatever the vertices' z
+        // A frame past each edge: the wide screen's margins, either eye's shift.
+        const float x0 = -(float)screen_w, x1 = 2.0f * (float)screen_w, y0 = -(float)screen_h, y1 = 2.0f * (float)screen_h;
+        Vtx3ds* o = out->verts.append(6);
+        if (o == nullptr) { out->draws.pop_back(); return; }
+        const float xs[6] = { x0, x1, x1, x0, x1, x0 }, ys[6] = { y0, y0, y1, y0, y1, y1 };
+        for (int i = 0; i < 6; i++) {
+            o[i] = Vtx3ds{};
+            o[i].x = xs[i]; o[i].y = ys[i]; o[i].z = 0.0f; o[i].w = 1.0f;
+        }
+        inst_break = true;
     }
 
     // RenderDesc::merge_rect_slices: the rectangles of the current run of
@@ -4217,6 +4255,7 @@ bool Interpreter::finish_triangles(FrameRecord& out) {
     return true;
 }
 void Interpreter::set_fix_rect_lr(bool on) { impl_->fix_rect_lr = on; }
+void Interpreter::set_mid_frame_depth_clear(bool on) { impl_->mid_depth_clear = on; }
 void Interpreter::set_scissor_edge_slack(int px) { impl_->scissor_slack = px; }
 void Interpreter::set_merge_rect_slices(bool on) { impl_->merge_rect_slices = on; }
 void Interpreter::set_hud_camera_id(uint32_t id) { impl_->hud_camera_id = id; }

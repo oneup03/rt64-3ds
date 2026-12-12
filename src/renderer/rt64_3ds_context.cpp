@@ -1555,6 +1555,7 @@ private:
             interp_.set_primary_world_instance(desc.primary_world_instance);
             interp_.set_unify_world_depth(desc.unify_world_depth);
             interp_.set_fix_rect_lr(desc.fix_rect_lr);
+            interp_.set_mid_frame_depth_clear(desc.mid_frame_depth_clear);
             interp_.set_scissor_edge_slack(desc.scissor_edge_slack);
             interp_.set_merge_rect_slices(desc.merge_rect_slices);
             interp_.set_hud_camera_id(desc.hud_camera_id);
@@ -3367,7 +3368,8 @@ private:
         // same vertices, and the N64 keeps the first (with full coverage
         // already there its compare is strict). Decals are moved nearer by
         // the depth map above, so they still pass.
-        C3D_DepthTest(zcmp, zcmp ? GPU_GREATER : GPU_ALWAYS, wmask);
+        if (d.kind == rt64_3ds::DrawRecord::DepthClear) C3D_DepthTest(true, GPU_ALWAYS, GPU_WRITE_DEPTH);
+        else C3D_DepthTest(zcmp, zcmp ? GPU_GREATER : GPU_ALWAYS, wmask);
 
         // Blending: force-blend with memory colour by source alpha.
         const bool blend = draw_blends(d) || fogd;     // gEX3DSFog: a faded draw blends

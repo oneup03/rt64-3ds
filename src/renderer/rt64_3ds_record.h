@@ -124,7 +124,9 @@ inline bool lod_trilerp(uint32_t w0, uint32_t w1, uint32_t othermode_h) {
 // matters for the PICA.
 struct DrawRecord {
     uint32_t first = 0, count = 0;      // triangle-list vertices in FrameRecord::verts
-    enum Kind : uint8_t { Tris, TexRect, FillRect } kind = Tris;
+    // DepthClear: the screen's depth back to the far plane, no colour
+    // (RenderDesc::mid_frame_depth_clear), a rectangle past its edges.
+    enum Kind : uint8_t { Tris, TexRect, FillRect, DepthClear } kind = Tris;
     uint32_t cc_w0 = 0, cc_w1 = 0;      // G_SETCOMBINE words
     uint32_t othermode_h = 0, othermode_l = 0;
     uint32_t geometry_mode = 0;

@@ -254,6 +254,7 @@ private:
     }
 
     void draw(const DrawRecord& d) {
+        if (d.kind == DrawRecord::DepthClear) { std::fill(cur_->depth.begin(), cur_->depth.end(), 1.0f); return; }
         uint32_t cyc = (d.othermode_h >> 20) & 3;
         const Tex* t0 = texture(d.tex[0]);
         const Tex* t1 = texture(d.tex[1]);
