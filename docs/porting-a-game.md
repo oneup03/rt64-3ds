@@ -1249,7 +1249,9 @@ Old 3DS clock). It still has 3 cores and 124 MB, so it flatters a real Old 3DS.
   the log: no file, an archive, not an N64 ROM, another game, another
   region (`GameDesc::rom_code`, the header's game code, "NDOE" for DK64
   US) or revision (`GameDesc::rom_version`, the header's: Banjo-Kazooie US
-  v1.1 has v1.0's code), not whole megabytes, or the right version but other contents; then
+  v1.1 has v1.0's code), a ROM the game reads for something else
+  (`GameDesc::rom_extra_code` and `rom_extra_use`: Banjo-Tooie's European
+  one, only for the translations), not whole megabytes, or the right version but other contents; then
   the other files in the folder, then `GameDesc::rom_hint`.
 
 ### Threads, and fatal errors

@@ -144,6 +144,12 @@ bool other_version(const RomInfo& r, const recomp3ds::GameDesc& desc) {
     return desc.rom_version >= 0 && (int)r.version != desc.rom_version;
 }
 
+// Whether it is the ROM the game reads for something else
+// (GameDesc::rom_extra_code).
+bool extra_rom(const RomInfo& r, const recomp3ds::GameDesc& desc) {
+    return desc.rom_extra_code != nullptr && desc.rom_extra_use != nullptr && strncmp(r.code, desc.rom_extra_code, 4) == 0;
+}
+
 // "USA v1.1 (NBKE)", as the header has it.
 std::string version_text(const char* code, int version) {
     char text[48];
@@ -361,6 +367,9 @@ void recomp3ds::rom_explain(const char* base_path, const GameDesc& desc) {
         if (r.archive != nullptr) snprintf(why, sizeof(why), "it is a %s archive. Extract the ROM from it on a PC.", r.archive);
         else if (r.order == Order::NotRom) snprintf(why, sizeof(why), "it is not an N64 ROM (it starts %02X %02X %02X %02X).", r.first[0], r.first[1], r.first[2], r.first[3]);
         else if (!same_game(r, desc)) snprintf(why, sizeof(why), "it is another game, \"%s\".", r.name);
+        else if (extra_rom(r, desc))
+            snprintf(why, sizeof(why), "it is the %s version, %s. The game itself needs the %s one.", region_name(r.code[3]), desc.rom_extra_use,
+                     want_code != nullptr ? region_name(want_code[3]) : "other");
         else if (other_version(r, desc))
             snprintf(why, sizeof(why), "it is another version: %s, not %s.", version_text(r.code, r.version).c_str(),
                      version_text(want_code != nullptr ? want_code : r.code, desc.rom_version).c_str());
@@ -379,6 +388,9 @@ void recomp3ds::rom_explain(const char* base_path, const GameDesc& desc) {
     for (const Found& f : g_found) {
         const RomInfo& i = f.info;
         if (i.archive != nullptr) say("\n%s: a %s archive; extract the ROM from it.\n", f.path.c_str(), i.archive);
+        else if (extra_rom(i, desc))
+            say("\n%s: the %s version, %s. The game itself needs the %s one.\n", f.path.c_str(), region_name(i.code[3]), desc.rom_extra_use,
+                want_code != nullptr ? region_name(want_code[3]) : "other");
         else if (other_version(i, desc))
             say("\n%s: %s, not the version this game needs.\n", f.path.c_str(), version_text(i.code, i.version).c_str());
         else say("\n%s: this game, but damaged or patched.\n", f.path.c_str());

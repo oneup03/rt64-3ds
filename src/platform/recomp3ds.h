@@ -89,6 +89,12 @@ struct GameDesc {
     // whose later revision has the same code (Banjo-Kazooie US v1.1); -1:
     // not checked.
     int rom_version = -1;
+    // Another version's ROM the game reads for something else, by its header
+    // code, and what it is for, ending a sentence that starts with the file's
+    // version (Banjo-Tooie's European ROM, "NB7P": "only for the
+    // translations"): named as that, not as the wrong ROM. nullptr: none.
+    const char* rom_extra_code = nullptr;
+    const char* rom_extra_use = nullptr;
     // Whether the runtime makes the mods folder (sdmc:/3ds/<sd_dir>/mods/)
     // for the player's .nrm files and game modes' ROMs. A game whose mods
     // are all built in (Dinosaur Planet: Dinomod Enhanced, its data in the
