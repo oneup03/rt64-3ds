@@ -792,6 +792,17 @@ quota).
   timing (Azahar showed no short frames). Check whether a new game polls
   the swap: DK64 polls it only in its retrace handler, and Goemon's C does
   not.
+- **A frozen RDP** (`GameDesc::rdp_freeze_hold`, nmr 0046 and 0049). A
+  scheduler can freeze the RDP at a framebuffer swap (`osDpSetStatus`) and
+  thaw it at the retrace that shows the new one. By default a list's
+  completion waits for the thaw, as on the N64: Banjo-Tooie stops after
+  three frames without it. A game whose recompilation replaced the
+  scheduler's own pacing can lose a retrace a frame to it: DK64's arcade
+  games, a frame a VI, got the completion at one retrace and swapped at the
+  next, 31 lists a second for 60, half speed. It sets the flag to false. A
+  game's 30 fps scenes hide this, so when the hold is on, check a scene that
+  asks for 60 (`game asks 60` in the stats line). Banjo-Kazooie's and
+  Dinosaur Planet's schedulers use the bit too and were not checked.
 - **Attract demos.** Banjo's demos take their physics step from the
   recorded inputs, but the game clock, the demo's exit timer and a few
   others add the actual retraces, so any frame that misses a retrace can

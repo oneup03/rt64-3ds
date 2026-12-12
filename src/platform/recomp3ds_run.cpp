@@ -1339,6 +1339,7 @@ int recomp3ds::run(const GameDesc& desc) {
     g_game_get_ucode = desc.rsp.get_rsp_microcode;
     g_audio_hle = desc.audio_hle;
     ultramodern::set_async_audio_tasks(desc.audio_async);
+    ultramodern::set_dp_freeze_hold(desc.rdp_freeze_hold);
     g_audio_hle_family = desc.audio_hle_family;
     recomp3ds::naudio_hle_set_variant(desc.audio_hle_variant);
     if (g_game_get_ucode != nullptr) {

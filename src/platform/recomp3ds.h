@@ -162,6 +162,12 @@ struct GameDesc {
     // the interpreter takes most of one. Needs every task's output to reach
     // the host through osAiSetNextBuffer alone.
     bool audio_async = false;
+    // A display list's completion waits while the game has the RDP frozen
+    // (osDpSetStatus), as on the N64 (ultramodern::set_dp_freeze_hold):
+    // Banjo-Tooie stops without it. Off for a game whose recompilation paces
+    // its frames itself at the swap: Donkey Kong 64's arcade games, a frame a
+    // VI, ran at half speed with it.
+    bool rdp_freeze_hold = true;
     // With two cores (an Old 3DS, or the Cores row's two-core layouts on a
     // New 3DS): the game on core 0, which the application has whole, and the
     // renderer, the audio task and the synthesizer on core 1 (its share,

@@ -1,0 +1,63 @@
+From b759fe0aae558f7fd4604b1b6ae42baa5863e033 Mon Sep 17 00:00:00 2001
+From: oneup03 <oneup03@gmail.com>
+Date: Fri, 11 Dec 2026 22:14:26 -0600
+Subject: [PATCH] Let a game turn off the DP completion's hold while the RDP is
+ frozen
+
+Donkey Kong 64's scheduler freezes the RDP at every framebuffer swap and
+clears the bit at the retrace that shows the new one. Its recompilation's
+own frame pacing (getFrameDelta in patches/timing_fixes.c) was written
+without the hold: with it, the arcade games' frames (one VI each) took
+two, the completion at one retrace and the swap at the next, and DK
+Arcade and Jetpac ran at half speed (a player's report; 31 lists a second
+in Azahar).
+
+ultramodern::set_dp_freeze_hold(false) sends every completion when the
+list is drawn, as before the hold. On by default: Banjo-Tooie needs it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ultramodern/include/ultramodern/ultramodern.hpp | 3 +++
+ ultramodern/src/events.cpp                      | 8 +++++++-
+ 2 files changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/ultramodern/include/ultramodern/ultramodern.hpp b/ultramodern/include/ultramodern/ultramodern.hpp
+index 80cb879..8cd4557 100644
+--- a/ultramodern/include/ultramodern/ultramodern.hpp
++++ b/ultramodern/include/ultramodern/ultramodern.hpp
+@@ -183,6 +183,9 @@ void send_si_message();
+ // The RDP's freeze bit changed (osDpSetStatus): while it is set, a finished
+ // display list's DP completion is held, and it is sent when the bit clears.
+ void set_dp_frozen(bool frozen);
++// Whether that hold is made (default on). Off: a completion goes out when the
++// list is drawn, whatever the freeze bit says. Set it before the game starts.
++void set_dp_freeze_hold(bool on);
+ uint32_t get_speed_multiplier();
+ 
+ // Time
+diff --git a/ultramodern/src/events.cpp b/ultramodern/src/events.cpp
+index cfe03cb..c598f49 100644
+--- a/ultramodern/src/events.cpp
++++ b/ultramodern/src/events.cpp
+@@ -279,11 +279,17 @@ void sp_complete() {
+ // must not report done before that. Guarded by message_mutex.
+ static bool dp_frozen = false;
+ static int dp_completions_held = 0;
++static bool dp_freeze_hold = true;
++
++void ultramodern::set_dp_freeze_hold(bool on) {
++    std::lock_guard lock{ events_context.message_mutex };
++    dp_freeze_hold = on;
++}
+ 
+ void dp_complete() {
+     uint8_t* rdram = events_context.rdram;
+     std::lock_guard lock{ events_context.message_mutex };
+-    if (dp_frozen) {
++    if (dp_frozen && dp_freeze_hold) {
+         dp_completions_held++;
+         return;
+     }
+-- 
+2.56.0
+
