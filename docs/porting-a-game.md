@@ -801,8 +801,10 @@ quota).
   games, a frame a VI, got the completion at one retrace and swapped at the
   next, 31 lists a second for 60, half speed. It sets the flag to false. A
   game's 30 fps scenes hide this, so when the hold is on, check a scene that
-  asks for 60 (`game asks 60` in the stats line). Banjo-Kazooie's and
-  Dinosaur Planet's schedulers use the bit too and were not checked.
+  asks for 60 (`game asks 60` in the stats line). Banjo-Kazooie's scheduler
+  sets the bit too, but its patches (`viMgr_func_8024BFAC`, for the desktop
+  as well) clear it in the same call, so the hold never lasts there.
+  Dinosaur Planet's uses it and was not checked.
 - **Attract demos.** Banjo's demos take their physics step from the
   recorded inputs, but the game clock, the demo's exit timer and a few
   others add the actual retraces, so any frame that misses a retrace can
@@ -1238,11 +1240,16 @@ Old 3DS clock). It still has 3 cores and 124 MB, so it flatters a real Old 3DS.
   `rom_prepare` converts a .v64 or .n64 `<game_id>.z64` in place, and
   when there is none, takes a file of the game (its header's internal
   name) from the game's folder, the folders in it, `sdmc:/3ds` or the
-  card's root whose hash as a .z64 is the game's, and moves it there. When
+  card's root whose hash as a .z64 is the game's, and moves it there. A file
+  with a `.ok` beside it is a game mode's ROM and is passed over (it has the
+  game's header, and 64 MB to hash); one whose header names another version
+  isn't hashed; a zip counts only when its first file is a ROM (a release or
+  a mod's package is neither). When
   the check still fails, `rom_explain` says why on the touch screen and in
   the log: no file, an archive, not an N64 ROM, another game, another
   region (`GameDesc::rom_code`, the header's game code, "NDOE" for DK64
-  US), not whole megabytes, or the right version but other contents; then
+  US) or revision (`GameDesc::rom_version`, the header's: Banjo-Kazooie US
+  v1.1 has v1.0's code), not whole megabytes, or the right version but other contents; then
   the other files in the folder, then `GameDesc::rom_hint`.
 
 ### Threads, and fatal errors

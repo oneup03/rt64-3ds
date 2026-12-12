@@ -85,6 +85,10 @@ struct GameDesc {
     // (DK64 US: "NDOE"), so a ROM of another region is named as one
     // (rom_find.cpp); nullptr: not told apart from a damaged one.
     const char* rom_code = nullptr;
+    // That ROM's revision (the header's byte 0x3F: 0 is v1.0), for a game
+    // whose later revision has the same code (Banjo-Kazooie US v1.1); -1:
+    // not checked.
+    int rom_version = -1;
     // Whether the runtime makes the mods folder (sdmc:/3ds/<sd_dir>/mods/)
     // for the player's .nrm files and game modes' ROMs. A game whose mods
     // are all built in (Dinosaur Planet: Dinomod Enhanced, its data in the

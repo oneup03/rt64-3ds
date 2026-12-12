@@ -169,6 +169,8 @@ std::string recomp3ds::pick_game_mode(const GameDesc& desc) {
             if (choices[i].note.empty()) { sel = i; return; }
         }
     };
+    auto clear = []() { for (int r = 8; r <= 24; r++) recomp3ds::screen_printf("\x1b[%d;0H%40s", r, ""); };
+    clear();        // rom_prepare's messages may reach this far down
     draw();
     u32 prev = 0;
     while (recomp3ds::apt_main_loop()) {
@@ -180,7 +182,7 @@ std::string recomp3ds::pick_game_mode(const GameDesc& desc) {
         if (down & KEY_DDOWN) { step(+1); draw(); }
         gfxFlushBuffers(); gfxSwapBuffers(); gspWaitForVBlank();
     }
-    for (int r = 8; r <= 24; r++) recomp3ds::screen_printf("\x1b[%d;0H%40s", r, "");
+    clear();
     fprintf(stderr, "recomp3ds: playing %s\n", sel == 0 ? "the game" : choices[sel].id.c_str());
     recomp3ds::settings_set_game_mode(choices[sel].id);
     return choices[sel].id;

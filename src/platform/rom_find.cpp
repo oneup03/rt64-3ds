@@ -39,11 +39,19 @@ struct RomInfo {
     uint64_t size = 0;
     Order order = Order::NotRom;
     const char* archive = nullptr;   // "zip", "7z", "rar", "gzip": a packed file
+    bool no_rom = false;             // a zip whose first file isn't a ROM (a release, a mod's package)
     char name[21] = "";              // the header's internal name, trailing spaces cut
     char code[5] = "";               // the header's game code (0x3B-0x3E), "NDOE"
     uint8_t version = 0;             // the header's revision (0x3F)
     uint8_t first[4] = {};
 };
+
+bool ends_with(const char* s, const char* end) {
+    const size_t n = strlen(s), m = strlen(end);
+    return n >= m && strcasecmp(s + n - m, end) == 0;
+}
+
+bool rom_extension(const char* name) { return ends_with(name, ".z64") || ends_with(name, ".v64") || ends_with(name, ".n64"); }
 
 Order order_of(const uint8_t* b) {
     if (b[0] == 0x80 && b[1] == 0x37 && b[2] == 0x12 && b[3] == 0x40) return Order::Z64;
@@ -84,6 +92,12 @@ RomInfo inspect(const std::string& path) {
     if (f == nullptr) return r;
     uint8_t h[64] = {};
     const size_t got = fread(h, 1, sizeof(h), f);
+    if (got == sizeof(h) && memcmp(h, "PK\x03\x04", 4) == 0) {
+        // The first file's name, from its local header.
+        char name[256] = "";
+        const size_t len = (size_t)h[26] | (size_t)h[27] << 8;
+        if (len < sizeof(name) && fseek(f, 30, SEEK_SET) == 0 && fread(name, 1, len, f) == len) r.no_rom = !rom_extension(name);
+    }
     fclose(f);
     memcpy(r.first, h, 4);
     if (got >= 4 && memcmp(h, "PK\x03\x04", 4) == 0) r.archive = "zip";
@@ -120,6 +134,22 @@ const char* region_name(char c) {
 
 bool same_game(const RomInfo& r, const recomp3ds::GameDesc& desc) {
     return r.order != Order::NotRom && desc.entry.internal_name == r.name;
+}
+
+// Whether the header names another version than the game's
+// (GameDesc::rom_code, rom_version): another region, or the same region's
+// later revision, which has the same code.
+bool other_version(const RomInfo& r, const recomp3ds::GameDesc& desc) {
+    if (desc.rom_code != nullptr && strncmp(r.code, desc.rom_code, 4) != 0) return true;
+    return desc.rom_version >= 0 && (int)r.version != desc.rom_version;
+}
+
+// "USA v1.1 (NBKE)", as the header has it.
+std::string version_text(const char* code, int version) {
+    char text[48];
+    if (version >= 0) snprintf(text, sizeof(text), "%s v1.%d (%.4s)", region_name(code[3]), version, code);
+    else snprintf(text, sizeof(text), "%s (%.4s)", region_name(code[3]), code);
+    return text;
 }
 
 // The file's XXH3 as a .z64, read in its own order (what the runtime's
@@ -269,11 +299,19 @@ void recomp3ds::rom_prepare(const char* base_path, const GameDesc& desc) {
             const std::string p = join(dir, n.c_str());
             struct stat st;
             if (stat(p.c_str(), &st) != 0 || S_ISDIR(st.st_mode) || !worth_reading(n.c_str(), (uint64_t)st.st_size)) continue;
+            // A game mode's ROM (game_modes.cpp: <mod id>.z64 with its .ok
+            // in mods/) has the game's header and 64 MB to hash.
+            struct stat ok;
+            if (stat((p + ".ok").c_str(), &ok) == 0) continue;
             const RomInfo info = inspect(p);
-            if (info.order == Order::NotRom && info.archive == nullptr) continue;
+            if (info.order == Order::NotRom && (info.archive == nullptr || info.no_rom)) continue;
             if (info.order != Order::NotRom && !same_game(info, desc)) continue;
             g_found.push_back({ p, info });
             if (info.archive != nullptr) continue;
+            if (other_version(info, desc)) {
+                fprintf(stderr, "recomp3ds: ROM candidate %s: %s, another version\n", p.c_str(), version_text(info.code, info.version).c_str());
+                continue;
+            }
             if (!announced) {
                 SHOW("\nLooking for the ROM...\n");
                 announced = true;
@@ -323,8 +361,9 @@ void recomp3ds::rom_explain(const char* base_path, const GameDesc& desc) {
         if (r.archive != nullptr) snprintf(why, sizeof(why), "it is a %s archive. Extract the ROM from it on a PC.", r.archive);
         else if (r.order == Order::NotRom) snprintf(why, sizeof(why), "it is not an N64 ROM (it starts %02X %02X %02X %02X).", r.first[0], r.first[1], r.first[2], r.first[3]);
         else if (!same_game(r, desc)) snprintf(why, sizeof(why), "it is another game, \"%s\".", r.name);
-        else if (want_code != nullptr && strncmp(r.code, want_code, 4) != 0)
-            snprintf(why, sizeof(why), "it is another version: %s (%s), not %s (%s).", region_name(r.code[3]), r.code, region_name(want_code[3]), want_code);
+        else if (other_version(r, desc))
+            snprintf(why, sizeof(why), "it is another version: %s, not %s.", version_text(r.code, r.version).c_str(),
+                     version_text(want_code != nullptr ? want_code : r.code, desc.rom_version).c_str());
         else if (r.size % (1u << 20) != 0)
             snprintf(why, sizeof(why), "it is %llu bytes, not whole megabytes: an incomplete copy. Copy it again.", (unsigned long long)r.size);
         else
@@ -340,8 +379,8 @@ void recomp3ds::rom_explain(const char* base_path, const GameDesc& desc) {
     for (const Found& f : g_found) {
         const RomInfo& i = f.info;
         if (i.archive != nullptr) say("\n%s: a %s archive; extract the ROM from it.\n", f.path.c_str(), i.archive);
-        else if (want_code != nullptr && strncmp(i.code, want_code, 4) != 0)
-            say("\n%s: %s %s, not the version this game needs.\n", f.path.c_str(), region_name(i.code[3]), i.code);
+        else if (other_version(i, desc))
+            say("\n%s: %s, not the version this game needs.\n", f.path.c_str(), version_text(i.code, i.version).c_str());
         else say("\n%s: this game, but damaged or patched.\n", f.path.c_str());
     }
     if (DIR* d = opendir(base.c_str())) {
@@ -363,7 +402,7 @@ void recomp3ds::rom_explain(const char* base_path, const GameDesc& desc) {
             if (shown > 5) continue;
             const RomInfo i = inspect(p);
             say("  %s (%llu KB)%s\n", n, (unsigned long long)(st.st_size >> 10),
-                i.archive != nullptr ? ": an archive, extract the ROM from it" : "");
+                i.archive != nullptr && !i.no_rom ? ": an archive, extract the ROM from it" : "");
             fprintf(stderr, "recomp3ds: also in the folder: %s (%llu bytes)\n", n, (unsigned long long)st.st_size);
         }
         closedir(d);
