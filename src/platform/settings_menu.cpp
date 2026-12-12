@@ -61,8 +61,8 @@ int g_top = 0;                          // the page's first visible row
 constexpr int kHintRow = 4, kTabRow = 6, kFirstRow = 8, kRowStep = 2, kLastRow = 22;
 constexpr int kSlots = 7;               // rows 8..20 visible; row 22 is the page's note
 // A page with more rows scrolls: markers on the note's line (only the 3D
-// page has a note, and it does not scroll) show there are more above or
-// below, and tapping one scrolls.
+// page has a note, cut short of them when it scrolls) show there are more
+// above or below, and tapping one scrolls.
 constexpr int kMoreRow = kLastRow, kMoreUpCol = 22, kMoreDownCol = 32;
 // Touch: a target is its text line and this many pixels either side, so a
 // touch between two neighbouring targets hits neither.
@@ -367,9 +367,9 @@ void draw_page() {
     blank_rows(kFirstRow - 1, kLastRow);
     const int n = page_count(g_page);
     for (int s = 0; s < n; s++) draw_row(s);
+    if (g_page == recomp3ds::Page3D) recomp3ds::screen_printf("\x1b[%d;0H3D slider: strength.%s", kLastRow, n > kSlots ? "" : "  HUD 50: on screen.");
     if (g_top > 0) recomp3ds::screen_printf("\x1b[%d;%dH^ more", kMoreRow, kMoreUpCol);
     if (g_top + kSlots < n) recomp3ds::screen_printf("\x1b[%d;%dHv more", kMoreRow, kMoreDownCol);
-    if (g_page == recomp3ds::Page3D) recomp3ds::screen_printf("\x1b[%d;0H3D slider: strength.  HUD 50: on screen.", kLastRow);
 }
 
 // Scrolls so that the first visible row is `top`.
@@ -921,18 +921,6 @@ void recomp3ds::settings_menu_init(const char* base_path, const GameDesc& desc) 
     g_on_mod_switched = desc.on_mod_switched;
     g_on_mod_option_changed = desc.on_mod_option_changed;
     add_row({ "separation", "3D depth", 0, 300, &st.sep_slider, nullptr, false, "%", nullptr, Page3D, 1, nullptr });
-    // The top screen's 800-column mode while the 3D effect is off. An Old 2DS
-    // has no such mode: no row there.
-    {
-        u8 model = 0;
-        if (R_SUCCEEDED(cfguInit())) {
-            if (R_FAILED(CFGU_GetSystemModel(&model))) model = 0;
-            cfguExit();
-        }
-        st.wide_2d_unsupported = model == CFG_MODEL_2DS;
-    }
-    add_row({ "wide_2d", "2D at 800 px", 0, 1, &st.wide_2d, kOffOn, false, nullptr, nullptr,
-              st.wide_2d_unsupported ? recomp3ds::PageCount : Page3D, 1, nullptr });
     add_row({ "convergence_tenths", "Convergence", 1, 200, &g_conv_tenths, nullptr, true, nullptr, apply_conv, Page3D, 1, nullptr });
     add_row({ "hud_depth", "HUD depth", 0, 100, &st.hud_depth, nullptr, false, nullptr, nullptr, Page3D, 1, nullptr });
     // The crosshair at the depth under it (dynamic) or the HUD's (rt64_3ds::Settings::crosshair_hud).
@@ -951,6 +939,18 @@ void recomp3ds::settings_menu_init(const char* base_path, const GameDesc& desc) 
     // The desktop's ghost reduction: 100% contrast and a 0% floor are off.
     add_row({ "stereo_ghost_contrast", "Ghost reduction: contrast", 50, 100, &st.ghost_contrast, nullptr, false, "%", nullptr, Page3D, 1, nullptr });
     add_row({ "stereo_ghost_black_floor", "Ghost black floor", 0, 20, &st.ghost_black_floor, nullptr, false, "%", nullptr, Page3D, 1, nullptr });
+    // The top screen's 800-column mode while the 3D effect is off. An Old 2DS
+    // has no such mode: no row there.
+    {
+        u8 model = 0;
+        if (R_SUCCEEDED(cfguInit())) {
+            if (R_FAILED(CFGU_GetSystemModel(&model))) model = 0;
+            cfguExit();
+        }
+        st.wide_2d_unsupported = model == CFG_MODEL_2DS;
+    }
+    add_row({ "wide_2d", "2D at 800 px", 0, 1, &st.wide_2d, kOffOn, false, nullptr, nullptr,
+              st.wide_2d_unsupported ? recomp3ds::PageCount : Page3D, 1, nullptr });
     bool is_new_3ds = false;
     APT_CheckNew3DS(&is_new_3ds);
     // The C-Stick's rows (and a game's MenuOption::new3ds_only rows) only on
