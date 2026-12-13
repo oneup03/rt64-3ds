@@ -1556,6 +1556,7 @@ private:
             interp_.set_unify_world_depth(desc.unify_world_depth);
             interp_.set_fix_rect_lr(desc.fix_rect_lr);
             interp_.set_mid_frame_depth_clear(desc.mid_frame_depth_clear);
+            interp_.set_smooth_scaled_text(desc.smooth_scaled_text);
             interp_.set_scissor_edge_slack(desc.scissor_edge_slack);
             interp_.set_merge_rect_slices(desc.merge_rect_slices);
             interp_.set_hud_camera_id(desc.hud_camera_id);

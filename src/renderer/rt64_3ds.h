@@ -232,6 +232,14 @@ struct RenderDesc {
     // without it, the scene hides them). Off: every such fill is taken as the
     // frame's own clear, which the eyes get anyway. Smaller ones never count.
     bool mid_frame_depth_clear = false;
+    // For a game whose frame the screen enlarges by a fraction (Banjo-Kazooie's
+    // 216 rows, Banjo-Tooie's 228, on the screen's 240): lettering drawn with
+    // point sampling (an intensity texture on a rectangle or an orthographic
+    // triangle) is filtered instead. Point sampled, every ninth or so of its
+    // rows and columns was drawn twice, and where that was a letter's soft
+    // edge it showed as a block of grey on one side. At 1:1 (a 240-row frame)
+    // leave it off.
+    bool smooth_scaled_text = false;
     // Scissor edges (G_SETSCISSOR) within this many pixels of the frame's own
     // edges are taken as the frame's: the scissor then counts as covering the
     // width, and is opened to the wide screen. Goemon's files 22 and 23 set

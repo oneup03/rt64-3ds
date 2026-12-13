@@ -1038,6 +1038,8 @@ struct Interpreter::Impl {
     bool no_near_clip = false;         // set_no_near_clip: a .NoN microcode (clip_tri)
     bool fix_rect_lr = false;          // RenderDesc::fix_rect_lr
     bool mid_depth_clear = false;      // RenderDesc::mid_frame_depth_clear
+    bool cam_off_screen = false;       // FrameRecord::cam was loaded for an off-screen image
+    bool smooth_text = false;          // RenderDesc::smooth_scaled_text
     int scissor_slack = 0;             // RenderDesc::scissor_edge_slack
     bool merge_rect_slices = false;    // RenderDesc::merge_rect_slices
     uint32_t hud_camera_id = 0;        // RenderDesc::hud_camera_id (0 = none)
@@ -2196,6 +2198,7 @@ struct Interpreter::Impl {
             snapshot(*r);
             r->tex[0] = tex[0];
             r->tex[1] = tex[1];
+            if (smooth_text && !r->perspective) smooth_letters(*r);
             // RenderDesc::aim_texture_hashes: an orthographic sprite of
             // textured triangles is a candidate reticle too (DK64's minigame
             // crosshairs, quads of a 32x16 or 64x64 texture), its texture
@@ -2381,6 +2384,15 @@ struct Interpreter::Impl {
         }
     }
 
+    // RenderDesc::smooth_scaled_text: point-sampled IA4, IA8, I4 and I8 in two
+    // dimensions, ordinary texture memory only.
+    static void smooth_letters(DrawRecord& r) {
+        TexDesc& t = r.tex[0];
+        if (!t.valid || t.bilerp || t.snapshot || t.frame || t.rtt >= 0 || r.rtt >= 0 || (t.fmt != 3 && t.fmt != 4) || t.siz > 1 || r.tex[1].valid) return;
+        t.bilerp = true;
+        t.smooth = true;
+    }
+
     static bool same_tex(const TexDesc& a, const TexDesc& b) {
         if (a.valid != b.valid) return false;
         if (!a.valid) return true;
@@ -2548,6 +2560,7 @@ struct Interpreter::Impl {
             // Planet's sky, a 2-cycle rectangle blending two gradients by
             // the environment's alpha, came out pale after a map load.
             if (cyc == 1 && uses_texel(1)) describe_tile((tile + 1) & 7, r.tex[1]);
+            if (smooth_text) smooth_letters(r);
             set_uv1(r, tile);
         }
         else if (cyc == 3) {
@@ -3045,7 +3058,12 @@ struct Interpreter::Impl {
             if (is_perspective(proj)) {
                 bool world = is_world_proj(proj_id);
                 const Mtx cam = depth_camera(proj, vp_za, vp_zb);
-                if (!out->has_cam || (world && !out->cam_is_world)) {
+                // With mid_frame_depth_clear, the world drawn on the screen
+                // over one drawn into an image (Banjo's photos: the level in
+                // the photo, then the beach around it) has the frame's camera.
+                const bool on_screen = mid_depth_clear && world && cam_off_screen && cur_rtt < 0;
+                if (!out->has_cam || (world && !out->cam_is_world) || on_screen) {
+                    cam_off_screen = cur_rtt >= 0;
                     out->has_cam = true;
                     out->cam_is_world = world;
                     memcpy(out->cam, &cam, sizeof(out->cam));
@@ -4255,6 +4273,7 @@ bool Interpreter::finish_triangles(FrameRecord& out) {
     return true;
 }
 void Interpreter::set_fix_rect_lr(bool on) { impl_->fix_rect_lr = on; }
+void Interpreter::set_smooth_scaled_text(bool on) { impl_->smooth_text = on; }
 void Interpreter::set_mid_frame_depth_clear(bool on) { impl_->mid_depth_clear = on; }
 void Interpreter::set_scissor_edge_slack(int px) { impl_->scissor_slack = px; }
 void Interpreter::set_merge_rect_slices(bool on) { impl_->merge_rect_slices = on; }

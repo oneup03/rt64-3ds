@@ -202,6 +202,7 @@ BoundTex TextureCache::get(const TexDesc& d, const uint16_t* tlut, const TexDesc
     dkey = mix(dkey, (uint64_t)d.tlut_hash | ((uint64_t)d.palette << 32) | ((uint64_t)d.nibble << 40) | ((uint64_t)d.block << 48) | ((uint64_t)d.tlut_mode << 56));
     if (d.block) dkey = mix(dkey, (uint64_t)d.dxt | ((uint64_t)d.load_word << 32));
     if (d.wrap_rows != 0) dkey = mix(dkey, d.wrap_rows);
+    if (d.smooth) dkey = mix(dkey, 0x5E77);              // decoded its own way (TexDesc::smooth)
     for (uint32_t k = 1; k < levels; k++) dkey = mix(dkey, (uint64_t)mips[k - 1].addr | ((uint64_t)mips[k - 1].load_word << 32) | ((uint64_t)k << 48));
     // Asked for already in this list (begin_list): the same answer. Else
     // the free slot it will go in (none after 8 taken ones: not kept).
@@ -386,6 +387,18 @@ BoundTex TextureCache::decode_into(uint64_t key, uint32_t h, const uint32_t* ban
     };
     if (wide) impl_->stage32.assign(potw * poth, 0); else impl_->stage16.assign(potw * poth, 0);
     decode_level(d, potw);
+    if (d.smooth && la8) {
+        // The transparent texels at the letters' intensity (TexDesc::smooth).
+        uint16_t top = 0;
+        for (uint32_t y = 0; y < d.height; y++) for (uint32_t x = 0; x < d.width; x++) {
+            const uint16_t t = impl_->stage16[y * potw + x];
+            if ((t & 0xFF) != 0) top = std::max<uint16_t>(top, t & 0xFF00);
+        }
+        for (uint32_t y = 0; y < d.height; y++) for (uint32_t x = 0; x < d.width; x++) {
+            uint16_t& t = impl_->stage16[y * potw + x];
+            if ((t & 0xFF) == 0) t = top;
+        }
+    }
     for (uint32_t y = 0; y < d.height; y++) {
         // Pad the row to the POT width with the last texel (clamping looks right).
         for (uint32_t x = d.width; x < potw; x++) {

@@ -146,6 +146,24 @@ private:
 
     static C4 unpack(uint32_t p) { return { (int)(p >> 24), (int)((p >> 16) & 0xFF), (int)((p >> 8) & 0xFF), (int)(p & 0xFF) }; }
 
+    // RenderDesc::smooth_scaled_text's lettering: filtered as the GPU does,
+    // the transparent texels at the letters' intensity (TexDesc::smooth).
+    C4 sample_smooth(const TexDesc& d, const Tex* t, float u, float v) {
+        u = std::min(std::max(u, 0.5f), (float)d.width - 0.5f) - 0.5f;
+        v = std::min(std::max(v, 0.5f), (float)d.height - 0.5f) - 0.5f;
+        const float fu = floorf(u), fv = floorf(v), a = u - fu, b = v - fv;
+        float c = 0.0f, w = 0.0f, al = 0.0f;
+        for (int i = 0; i < 4; i++) {
+            const float k = ((i & 1) ? a : 1.0f - a) * ((i & 2) ? b : 1.0f - b);
+            if (k <= 0.0f) continue;
+            const C4 s = sample(d, t, fu + (float)(i & 1) + 0.5f, fv + (float)(i >> 1) + 0.5f);
+            al += k * (float)s.a;
+            if (s.a != 0) { c += k * (float)s.r; w += k; }
+        }
+        const int ci = w > 0.0f ? (int)(c / w + 0.5f) : 0;
+        return { ci, ci, ci, (int)(al + 0.5f) };
+    }
+
     C4 sample(const TexDesc& d, const Tex* t, float u, float v) {
         if (d.snapshot) return { 128, 128, 128, 255 };
         if (opt_.model_images && d.frame) {
@@ -318,7 +336,7 @@ private:
                 C4 out;
                 if (cyc == 3) out = { d.prim[0], d.prim[1], d.prim[2], d.prim[3] };        // fill colour rides in prim
                 else {
-                    C4 tx0 = d.tex[0].valid ? sample(d.tex[0], t0, u, v) : C4{ 0, 0, 0, 0 };
+                    C4 tx0 = !d.tex[0].valid ? C4{ 0, 0, 0, 0 } : d.tex[0].smooth ? sample_smooth(d.tex[0], t0, u, v) : sample(d.tex[0], t0, u, v);
                     C4 tx1 = d.tex[1].valid ? sample(d.tex[1], t1, u * d.uv1[0] + d.uv1[2], v * d.uv1[1] + d.uv1[3]) : tx0;
                     if (cyc == 2) out = tx0;
                     else {

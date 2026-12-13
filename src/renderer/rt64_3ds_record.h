@@ -77,6 +77,10 @@ struct TexDesc {
     uint32_t tlut_index = 0;// offset of that palette's 256 entries in FrameRecord::tlut
     uint16_t tlut_mode = 0; // G_TT_* (0 none, 2 RGBA16, 3 IA16)
     bool bilerp = false;
+    // Lettering filtered for the screen's scale (RenderDesc::smooth_scaled_text):
+    // its transparent texels take the letters' intensity, so that filtering
+    // fades the alpha alone and leaves no dark rim.
+    bool smooth = false;
     bool snapshot = false;  // samples the stored copy of a previous frame instead of RDRAM
     uint8_t snap_slot = 0;  // ... which of the kMaxSnapshots copies (the storage buffer it reads)
     int8_t rtt = -1;        // samples the off-screen image FrameRecord::rtts[rtt] rendered on the GPU
