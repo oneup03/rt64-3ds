@@ -563,29 +563,27 @@ public:
         const bool behind = interp_mode_ && ((queued && probe_left_ == 0) || resync_);
         behind_resync_ = resync_;
         resync_ = false;
-        // The screen cull's slack for this list: the console's base, and no
-        // less than twice the eyes' shift at infinity (sep * 200 px; the
-        // world's shift is sep * 200 * (conv / w - 1) px, so twice covers
-        // what is nearer than half the convergence distance), in fractions
-        // of the frame's width.
-        if (screen_cull_base_ >= 0.0f) {
-            const rt64_3ds::Settings& st = rt64_3ds::settings();
-            const float sep_px = (float)st.sep_slider * 0.002f * slider_ * st.slider_gain * rt64_3ds::kPxPerNdc;
-            const float eyes = geo_.scale_x > 0.0f && geo_.w > 0 ? 2.0f * sep_px * aim_eye_reach() / (geo_.scale_x * (float)geo_.w) : 0.0f;
-            interp_.set_screen_cull(std::max(screen_cull_base_, eyes));
-        }
-        else interp_.set_screen_cull(-1.0f);
-        // The face cull's reach for the eyes (Interpreter::set_eye_cull):
-        // sep * 200 * conv, with the convergence this list's frame can reach
-        // (the last frame's, which auto convergence eases from by under a
-        // quarter a frame; else the setting's).
         {
             const rt64_3ds::Settings& st = rt64_3ds::settings();
             const float sep_px = (float)st.sep_slider * 0.002f * slider_ * st.slider_gain * rt64_3ds::kPxPerNdc;
+            // The face cull's reach for the eyes (Interpreter::set_eye_cull):
+            // sep * 200 * conv, with the convergence this list's frame can
+            // reach (the last frame's, which auto convergence eases from by
+            // under a quarter a frame; else the setting's).
             const float manual = (float)st.convergence_hundredths * 0.2f;
             const float conv = st.auto_convergence && applied_conv_ > 0.0f ? 1.25f * applied_conv_ : manual;
-            interp_.set_eye_cull(top_r_ != nullptr && slider_ > 0.001f ? sep_px * conv * aim_eye_reach() : 0.0f);
+            const float reach = top_r_ != nullptr && slider_ > 0.001f ? sep_px * conv * aim_eye_reach() : 0.0f;
+            interp_.set_eye_cull(reach);
+            // The screen cull's slack for this list: the console's base, and
+            // no less than twice the eyes' shift at infinity (sep * 200 px),
+            // in fractions of the frame's width. The world's shift is sep *
+            // 200 * (conv / w - 1) px: what is nearer than the convergence,
+            // which shifts by more, has the reach as well. Not on an Old 3DS,
+            // which is better off with fewer triangles (stereo_near_reach).
+            const float eyes = geo_.scale_x > 0.0f && geo_.w > 0 ? 2.0f * sep_px * aim_eye_reach() / (geo_.scale_x * (float)geo_.w) : 0.0f;
+            interp_.set_screen_cull(screen_cull_base_ >= 0.0f ? std::max(screen_cull_base_, eyes) : -1.0f, new_3ds_ ? reach : 0.0f);
         }
+        while (const uint32_t addr = rt64_3ds::take_released_image()) interp_.release_image(addr & rt64_3ds::kRdramMask);
         // The read, up to "parsed" (on the reader thread when there is one).
         depth_read_early_ = false;
         const ReadOutcome read = read_list(task);
@@ -3201,6 +3199,7 @@ private:
             else if (d.tex[t].valid && d.tex[t].rtt >= 0) {
                 // An off-screen image drawn on the GPU (this frame or earlier).
                 RttTarget& rt = rtt_[d.tex[t].rtt];
+                rt.used_frame = frames_;
                 if (rt.rt != nullptr) {
                     if (&rt.tex != last_tex_[t]) {
                         C3D_TexBind(t, &rt.tex);
@@ -3958,6 +3957,7 @@ public:
         // The game's culling widens its view by this: the shift of the eye
         // shifted furthest (twice the separation with an aiming eye).
         rt64_3ds::set_stereo_separation(sf.on ? sf.sep * aim_eye_reach() : 0.0f);
+        if (!sf.on) rt64_3ds::set_stereo_near_reach(0.0f);
         return sf;
     }
 
@@ -4006,6 +4006,9 @@ public:
             autoconv_.reset();
         }
         applied_conv_ = sf.conv;
+        // With the convergence the next frames can reach (as the face cull's,
+        // set_eye_cull).
+        if (sf.on) rt64_3ds::set_stereo_near_reach(sf.sep * aim_eye_reach() * std::min(std::max(manual, sf.conv), 1.25f * sf.conv));
         if (sf.on) {
             bool any = false;
             for (int i = 0; i < grid_cols_ * grid_rows_ && !any; i++) any = depth_grid_[i] > 0.0f && depth_grid_[i] < 1.0f;
@@ -4444,8 +4447,10 @@ public:
         uint16_t w = 0, h = 0;
         C3D_Mtx proj{};
         uint32_t clear_frame = ~0u;
+        uint32_t used_frame = 0;                 // last drawn into or sampled
         uint32_t bytes = 0;                      // its VRAM, colour and depth
     };
+    static constexpr uint32_t kRttIdleFrames = 180;
     RttTarget rtt_[rt64_3ds::kMaxRtt];
     uint32_t rtt_room_frame_ = ~0u - 8;          // the texture cache last gave VRAM back for a target
     uint32_t rtt_no_vram_ = 0;                   // targets refused for VRAM, for the log's first lines
@@ -4470,6 +4475,15 @@ public:
             // is made; again every four frames the target still fails.
             const uint32_t need = C3D_CalcColorBufSize(img.pot_w, img.pot_h, GPU_RB_RGBA8) + C3D_CalcDepthBufSize(img.pot_w, img.pot_h, rtt_depth_);
             if (!C3D_TexInitVRAM(&t.tex, img.pot_w, img.pot_h, GPU_RGBA8)) {
+                // Images nothing has used for a few seconds go first: their
+                // VRAM is free once this frame is done (retire_rtt_targets).
+                for (int k = 0; k < rt64_3ds::kMaxRtt; k++) {
+                    RttTarget& o = rtt_[k];
+                    if (k == i || o.rt == nullptr || frames_ - o.used_frame < kRttIdleFrames) continue;
+                    fprintf(stderr, "rt64-3ds: render texture %d, not used for %u frames, gives its %u KB back\n", k, frames_ - o.used_frame, (unsigned)(o.bytes / 1024));
+                    retired_rtt_.push_back({ o.rt, o.tex, o.bytes });
+                    o.rt = nullptr; o.bytes = 0;
+                }
                 if (frames_ - rtt_room_frame_ >= 4) { textures_.make_vram_room(need); rtt_room_frame_ = frames_; }
                 if (++rtt_no_vram_ <= 5 || (rtt_no_vram_ & 255) == 0)
                     fprintf(stderr, "rt64-3ds: no VRAM for a %ux%u render texture (%u times; %u KB wanted, VRAM free %u KB)\n", (unsigned)img.pot_w, (unsigned)img.pot_h,
@@ -4496,6 +4510,7 @@ public:
                     img.addr & 0xFFFFFF, (unsigned)img.width, (unsigned)t.w, (unsigned)t.h, frames_, (unsigned)(t.bytes / 1024),
                     rtt_depth_ == GPU_RB_DEPTH16 ? "16-bit" : "24-bit", (unsigned)(vramSpaceFree() / 1024), (unsigned)(textures_.vram_reserve() / 1024));
         }
+        t.used_frame = frames_;
         if (t.clear_frame != frames_) {
             static int logged = 0;
             if (logged < 60) { logged++; fprintf(stderr, "rt64-3ds: frame %u draws into render texture %d\n", frames_, i); }
@@ -4511,6 +4526,14 @@ public:
     // Out of the frame, just before C3D_FrameBegin (which would wait for the
     // GPU anyway): render targets ensure_rtt replaced.
     void retire_rtt_targets() {
+        // ... and those whose image is gone (rt64_3ds::release_image).
+        for (int i = 0; i < rt64_3ds::kMaxRtt; i++) {
+            RttTarget& t = rtt_[i];
+            if (t.rt == nullptr || frame_.rtts[i].addr != 0) continue;
+            fprintf(stderr, "rt64-3ds: render texture %d: its image is freed, %u KB given back\n", i, (unsigned)(t.bytes / 1024));
+            retired_rtt_.push_back({ t.rt, t.tex, t.bytes });
+            t.rt = nullptr; t.bytes = 0;
+        }
         if (retired_rtt_.empty()) return;
         for (RetiredRtt& r : retired_rtt_) { C3D_RenderTargetDelete(r.rt); C3D_TexDelete(&r.tex); }
         retired_rtt_.clear();

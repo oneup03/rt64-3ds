@@ -552,6 +552,30 @@ bool aim_textures_on();
 // (Banjo-Tooie widens its view by it). The renderer sets it each frame.
 void set_stereo_separation(float sep);
 float stereo_separation();
+// The other half of that room. An eye moves a point by sep * (conv / w - 1)
+// half widths (w the projection's, conv the convergence), so what is nearer
+// than the convergence comes in from past the sides the further the nearer it
+// is: a wall beside the camera, which a wider view alone does not keep. This
+// is sep * conv (half widths times w): a point at x half widths, w away, shows
+// in an eye only when |x| * w <= w * (1 + stereo_separation()) +
+// stereo_near_reach(). A culling plane takes it as a distance outwards: this
+// times the screen's half width per unit of w, times the plane's slant (the
+// part of its unit normal across the view). 0 while 3D is off. What it and
+// the separation keep is drawn for the sides alone, and costs the more the
+// deeper the 3D: on Banjo-Kazooie 12% more triangles at a depth of 300, 35% in
+// the worst view, 1% at 50. Both Banjos leave it out on an Old 3DS.
+void set_stereo_near_reach(float reach);
+float stereo_near_reach();
+
+// The game has freed an off-screen image's memory (render_to_texture; its
+// RDRAM address): its texture's VRAM is given back once nothing has used it,
+// or another image as wide, for ten seconds or so. Until then the next one as
+// wide can take it over, so images shown one after the other don't look for
+// VRAM each time. For images
+// that come and go (Banjo-Kazooie's photos and puzzles); without this a
+// texture stays until another image needs its place or its VRAM. Any thread.
+void release_image(uint32_t addr);
+uint32_t take_released_image();     // the renderer's: one released since, 0 for none
 
 // Copy a region of the last finished frame (the left eye) into the game's
 // RGBA16 framebuffer in RDRAM, for game code that reads pixels (DK64's fairy

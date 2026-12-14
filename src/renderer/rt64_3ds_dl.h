@@ -71,6 +71,9 @@ public:
     // off-screen with render to texture on). It carries the mode's field
     // offset: a colour image up to 4 KB below a noted origin is presented.
     void note_vi_origin(uint32_t origin);
+    // rt64_3ds::release_image: the off-screen image there is gone; its slot
+    // is emptied (FrameRecord::rtts, address 0) once unused for a while.
+    void release_image(uint32_t addr);
     // Stereo support: the projection group id of the world camera (its
     // projection is recorded in FrameRecord::cam), and whether orthographic
     // draws with an untagged modelview start a new record at every modelview
@@ -104,8 +107,9 @@ public:
     // The screen cull: triangles wholly beyond one edge of the visible area
     // (the frame and the wide screen's margins), by more than slack * the
     // frame's size, are dropped before the vertex buffer and left out of
-    // the in-betweens (below zero: off, the default).
-    void set_screen_cull(float slack);
+    // the in-betweens (below zero: off, the default). reach: what is near
+    // the camera is kept that much further out, in set_eye_cull's terms.
+    void set_screen_cull(float slack, float reach = 0.0f);
     // The eyes' reach for the face cull: m, where each eye shifts a world
     // vertex by up to +-m / w N64 px beyond a constant (the stereo shift's
     // separation * convergence). A world camera's triangle drawn to the

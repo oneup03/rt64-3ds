@@ -380,13 +380,19 @@ constexpr float kGuard = 1024.0f;   // pixels beyond the screen centre, each axi
 // and what the in-betweens move; the context sets it per list.
 float g_screen_cull_slack = -1.0f;
 float g_screen_cull_x0 = 0.0f;
+float g_screen_cull_reach = 0.0f;   // set_screen_cull's, as set_eye_cull's m
+float g_eye_cull = 0.0f;            // the eyes' reach (below, at the face cull)
 inline bool off_screen(const Vtx3ds* t, int screen_w, int screen_h) {
     if (fneg(g_screen_cull_slack)) return false;
     if (!fpos(t[0].w) || !fpos(t[1].w) || !fpos(t[2].w)) return false;
     const float sx = g_screen_cull_slack * (float)screen_w, sy = g_screen_cull_slack * (float)screen_h;
     const float lo_x = -g_screen_cull_x0 - sx, hi_x = (float)screen_w + g_screen_cull_x0 + sx, lo_y = -sy, hi_y = (float)screen_h + sy;
-    if (fneg(t[0].x - lo_x * t[0].w) && fneg(t[1].x - lo_x * t[1].w) && fneg(t[2].x - lo_x * t[2].w)) return true;
-    if (fpos(t[0].x - hi_x * t[0].w) && fpos(t[1].x - hi_x * t[1].w) && fpos(t[2].x - hi_x * t[2].w)) return true;
+    // In 3D an eye moves a vertex by up to +-m / w px too: near the camera
+    // more than any slack, and a wall beside it went missing from one eye's
+    // edge.
+    const float m = g_screen_cull_reach;
+    if (fneg(t[0].x + m - lo_x * t[0].w) && fneg(t[1].x + m - lo_x * t[1].w) && fneg(t[2].x + m - lo_x * t[2].w)) return true;
+    if (fpos(t[0].x - m - hi_x * t[0].w) && fpos(t[1].x - m - hi_x * t[1].w) && fpos(t[2].x - m - hi_x * t[2].w)) return true;
     if (fneg(t[0].y - lo_y * t[0].w) && fneg(t[1].y - lo_y * t[1].w) && fneg(t[2].y - lo_y * t[2].w)) return true;
     if (fpos(t[0].y - hi_y * t[0].w) && fpos(t[1].y - hi_y * t[1].w) && fpos(t[2].y - hi_y * t[2].w)) return true;
     return false;
@@ -518,7 +524,6 @@ void clip_tri(const TriSink& s, const Vtx3ds* tri) {
 // may see the front of, and the GPU culls each eye's back faces
 // (kCullEyes marks the triangles that need it: a world camera's, drawn to
 // the screen).
-float g_eye_cull = 0.0f;
 constexpr uint32_t kCullEyes = 0x80000000u;
 
 // The winding test: whether a triangle with these cull bits is culled.
@@ -1344,6 +1349,8 @@ struct Interpreter::Impl {
     bool rtt_enabled = false;
     RttImage rtt_images[kMaxRtt];
     uint32_t rtt_list[kMaxRtt] = {};    // the list (list_seq) that last drew into each image
+    uint32_t rtt_used[kMaxRtt] = {};    // ... or sampled it
+    bool rtt_released[kMaxRtt] = {};    // the game has freed it (release_image), and not drawn into it since
     int rtt_count = 0, rtt_next = 0;
     int cur_rtt = -1;                   // the image the current colour image draws into, or -1
     uint32_t list_seq = 0;              // display lists run so far
@@ -1454,8 +1461,48 @@ struct Interpreter::Impl {
     }
     int rtt_for_cimg(uint32_t a, uint32_t width, uint32_t siz) {
         const int i = rtt_slot_for_cimg(a, width);
-        if (i >= 0) rtt_images[i].siz = siz == 1 ? 1 : 2;
+        if (i >= 0) { rtt_images[i].siz = siz == 1 ? 1 : 2; rtt_used[i] = list_seq; rtt_released[i] = false; }
         return i;
+    }
+    // The slot for an image seen for the first time. Games that allocate an
+    // image each time they show one (Banjo-Kazooie's photos and puzzles, 160
+    // wide) left a slot and its VRAM to each address, and the fourth took the
+    // slot of the jiggy transition's image, which then found no VRAM: the
+    // pieces were white from there on. So: the slot of an image as wide that
+    // nothing has used for a while, its target kept; else a free one; else the
+    // one unused the longest, one as wide first.
+    static constexpr uint32_t kRttIdleLists = 60;
+    static constexpr uint32_t kRttReleaseLists = 300;
+    // At a list's start: the images the game has freed leave their slots,
+    // once nothing has used them or another as wide for a while. While one is
+    // shown the next may follow, and takes over an idle one's texture: given
+    // back in the middle of Banjo's ending, its VRAM went to textures and a
+    // later photo found none for some frames.
+    void drop_released_images() {
+        for (int i = 0; i < rtt_count; i++) {
+            if (!rtt_released[i]) continue;
+            bool idle = true;
+            for (int k = 0; k < rtt_count && idle; k++) {
+                idle = rtt_images[k].addr == 0 || rtt_images[k].width != rtt_images[i].width || list_seq - rtt_used[k] >= kRttReleaseLists;
+            }
+            if (!idle) continue;
+            rtt_released[i] = false;
+            rtt_images[i] = RttImage{};
+        }
+    }
+    int rtt_new_slot(uint32_t width) {
+        int same = -1, any = -1, empty = -1;
+        for (int i = 0; i < rtt_count; i++) {
+            if (rtt_images[i].addr == 0) { empty = i; continue; }
+            const uint32_t idle = list_seq - rtt_used[i];
+            if (idle < 2) continue;
+            if (any < 0 || idle > list_seq - rtt_used[any]) any = i;
+            if (rtt_images[i].width == width && (same < 0 || idle > list_seq - rtt_used[same])) same = i;
+        }
+        if (same >= 0 && list_seq - rtt_used[same] >= kRttIdleLists) return same;
+        if (empty >= 0) return empty;
+        if (rtt_count < kMaxRtt) return rtt_count++;
+        return same >= 0 ? same : any >= 0 ? any : rtt_next++ % kMaxRtt;
     }
     int rtt_slot_for_cimg(uint32_t a, uint32_t width) {
         if (a == zimg) return -1;
@@ -1470,7 +1517,7 @@ struct Interpreter::Impl {
             for (int i = 0; i < rtt_count; i++) {
                 if (rtt_images[i].addr == a && rtt_images[i].width == width) { rtt_list[i] = list_seq; return i; }
             }
-            int i = rtt_count < kMaxRtt ? rtt_count++ : (rtt_next++ % kMaxRtt);
+            const int i = rtt_new_slot(width);
             rtt_images[i].addr = a;
             rtt_images[i].width = (uint16_t)width;
             rtt_images[i].pot_w = pot16(width);
@@ -1491,7 +1538,7 @@ struct Interpreter::Impl {
                 return i;
             }
         }
-        int i = rtt_count < kMaxRtt ? rtt_count++ : (rtt_next++ % kMaxRtt);
+        const int i = rtt_new_slot(width);
         rtt_images[i].addr = a;
         rtt_images[i].width = (uint16_t)width;
         rtt_images[i].pot_w = pot16(width);
@@ -2006,6 +2053,7 @@ struct Interpreter::Impl {
                 if (img.siz != bytes) continue;
                 if (d.addr >= img.addr && d.addr < img.addr + (uint32_t)img.width * bytes * img.pot_h && row == (uint32_t)img.width * bytes) {
                     d.rtt = (int8_t)i;
+                    rtt_used[i] = list_seq;
                     break;
                 }
             }
@@ -2385,10 +2433,15 @@ struct Interpreter::Impl {
     }
 
     // RenderDesc::smooth_scaled_text: point-sampled IA4, IA8, I4 and I8 in two
-    // dimensions, ordinary texture memory only.
+    // dimensions, ordinary texture memory only. Alone, or with a second texture
+    // of a few rows of intensity: both Banjos' dialogue fades the top of a line
+    // that moves up with one (of three rows in Kazooie, eight in Tooie, or what
+    // is left of them, one once it is there), and the line lost the filtering.
     static void smooth_letters(DrawRecord& r) {
         TexDesc& t = r.tex[0];
-        if (!t.valid || t.bilerp || t.snapshot || t.frame || t.rtt >= 0 || r.rtt >= 0 || (t.fmt != 3 && t.fmt != 4) || t.siz > 1 || r.tex[1].valid) return;
+        const TexDesc& mask = r.tex[1];
+        if (!t.valid || t.bilerp || t.snapshot || t.frame || t.rtt >= 0 || r.rtt >= 0 || (t.fmt != 3 && t.fmt != 4) || t.siz > 1) return;
+        if (mask.valid && (mask.fmt != 4 || mask.height > 8 || mask.rtt >= 0 || mask.snapshot || mask.frame)) return;
         t.bilerp = true;
         t.smooth = true;
     }
@@ -3740,6 +3793,7 @@ struct Interpreter::Impl {
         for (int& d : color_depth) d = 0;
         load_count = 0;
         tlut_frame_seq = 0;
+        drop_released_images();
         for (int i = 0; i < kMaxRtt; i++) o.rtts[i] = rtt_images[i];
         for (auto& L : loads) L.valid = false;
         rect_slices.clear();
@@ -3787,6 +3841,12 @@ Interpreter::Interpreter(uint8_t* rdram) : impl_(new Impl()) {
     impl_->stats = &stats_;
     Impl::identity(impl_->proj);
     Impl::identity(impl_->mv_stack[0]);
+}
+
+void Interpreter::release_image(uint32_t addr) {
+    for (int i = 0; i < impl_->rtt_count; i++) {
+        if (addr != 0 && impl_->rtt_images[i].addr == addr) impl_->rtt_released[i] = true;
+    }
 }
 
 void Interpreter::note_presented_framebuffer(uint32_t addr) {
@@ -4238,7 +4298,7 @@ void Interpreter::set_bottom_hud(bool on) { impl_->bottom_allowed = on; }
 void Interpreter::set_force_branch_z(bool on) { impl_->force_branch_z = on; }
 void Interpreter::set_cull_dl(bool on) { impl_->cull_dl = on; }
 void Interpreter::set_no_near_clip(bool on) { impl_->no_near_clip = on; }
-void Interpreter::set_screen_cull(float slack) { g_screen_cull_slack = slack; }
+void Interpreter::set_screen_cull(float slack, float reach) { g_screen_cull_slack = slack; g_screen_cull_reach = reach > 0.0f ? reach : 0.0f; }
 void Interpreter::set_eye_cull(float m) { g_eye_cull = m > 0.0f ? m : 0.0f; }
 void Interpreter::set_gbi(Gbi gbi) {
     impl_->gbi = gbi;
