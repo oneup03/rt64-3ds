@@ -578,10 +578,9 @@ public:
             // no less than twice the eyes' shift at infinity (sep * 200 px),
             // in fractions of the frame's width. The world's shift is sep *
             // 200 * (conv / w - 1) px: what is nearer than the convergence,
-            // which shifts by more, has the reach as well. Not on an Old 3DS,
-            // which is better off with fewer triangles (stereo_near_reach).
+            // which shifts by more, has the reach as well.
             const float eyes = geo_.scale_x > 0.0f && geo_.w > 0 ? 2.0f * sep_px * aim_eye_reach() / (geo_.scale_x * (float)geo_.w) : 0.0f;
-            interp_.set_screen_cull(screen_cull_base_ >= 0.0f ? std::max(screen_cull_base_, eyes) : -1.0f, new_3ds_ ? reach : 0.0f);
+            interp_.set_screen_cull(screen_cull_base_ >= 0.0f ? std::max(screen_cull_base_, eyes) : -1.0f, reach);
         }
         while (const uint32_t addr = rt64_3ds::take_released_image()) interp_.release_image(addr & rt64_3ds::kRdramMask);
         // The read, up to "parsed" (on the reader thread when there is one).

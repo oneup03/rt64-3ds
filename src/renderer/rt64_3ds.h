@@ -563,7 +563,7 @@ float stereo_separation();
 // part of its unit normal across the view). 0 while 3D is off. What it and
 // the separation keep is drawn for the sides alone, and costs the more the
 // deeper the 3D: on Banjo-Kazooie 12% more triangles at a depth of 300, 35% in
-// the worst view, 1% at 50. Both Banjos leave it out on an Old 3DS.
+// the worst view, 1% at 50.
 void set_stereo_near_reach(float reach);
 float stereo_near_reach();
 

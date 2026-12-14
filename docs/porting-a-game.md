@@ -564,7 +564,7 @@ their renders checked pixel-identical on the games' captures (`dl_test`):
   eye's edge however wide the view: `rt64_3ds::stereo_near_reach()` is how
   far the side planes move outwards for it (rt64_3ds.h has the formula).
   Both cost triangles with the depth: on Banjo-Kazooie 1% at 50, 12% at 300
-  (35% in the worst view); both Banjos leave the near part out on an Old 3DS.
+  (35% in the worst view).
 - The screen cull (`Interpreter::set_screen_cull`): a triangle whose three
   vertices lie beyond the same edge of the visible area, by more than a
   slack, can't cover a pixel, so it is dropped before the vertex buffer
