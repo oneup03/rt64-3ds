@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: oneup03 <oneup03@gmail.com>
+Date: Mon, 14 Dec 2026 13:14:29 -0600
+Subject: [PATCH] Change the VI's states under the lock the osVi functions take
+
+update_vi makes the next state the current one and copies it, 60 times a
+second, without message_mutex, which osViSwapBuffer and the other osVi
+functions hold while they write to the next state. One interrupted
+between picking its next state and writing to it (the VI thread is above
+the game's on a 3DS) wrote to what was by then the current state: the
+buffer it swapped in was shown for one VI, and the one before it came
+back.
+
+Banjo-Tooie freezes the RDP when a frame is done and unfreezes it once
+the framebuffer has changed. With a swap lost, the next one asks for the
+buffer already shown: the RDP stayed frozen, the completion of the list
+sent meanwhile was held, and the game stopped, its sound and threads
+alive (two freezes on an Old 3DS, whose late frames swap at any moment
+of the VI). With the gap held open over a VI in Azahar, the first lost
+swap stopped it with the same thread activity; with the lock, 39 in a
+row did not.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ultramodern/src/events.cpp | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/ultramodern/src/events.cpp b/ultramodern/src/events.cpp
+index c598f49..aa82124 100644
+--- a/ultramodern/src/events.cpp
++++ b/ultramodern/src/events.cpp
+@@ -237,8 +237,14 @@ void vi_thread_func() {
+         // Doing this before the VI update is equivalent to updating the screen after the previous frame's scanout finished.
+         events_context.action_queue.enqueue(ScreenUpdateAction{ events_context.vi.regs });
+ 
+-        // Update VI registers and swap VI modes.
+-        events_context.vi.update_vi();
++        // Update VI registers and swap VI modes. Under the lock osViSwapBuffer and the other osVi functions take: one
++        // that had picked its next state and not yet written to it when the states changed places wrote to the current
++        // one, and the buffer it asked for was shown for one VI and lost. Banjo-Tooie then waited for ever for the
++        // framebuffer to change (func_8001443C unfreezes the RDP when it does).
++        {
++            std::lock_guard lock{ events_context.message_mutex };
++            events_context.vi.update_vi();
++        }
+ 
+         // If the game has started, handle sending VI and AI events.
+         if (ultramodern::is_game_started()) {
+-- 
+2.56.0
+
