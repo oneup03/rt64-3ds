@@ -1040,9 +1040,16 @@ matched, not run:
   0.75 s against 0.74, 0.0 dB.
 - Azahar's default (HLE) DSP never runs the firmware: OpenDSP reads version
   0.0 and its capabilities fail there, so the reverb stays off and the
-  voices play dry. `azahar-run.sh --lle` runs the firmware (slowly).
+  voices play dry. `azahar-run.sh --lle` ran the firmware (slowly)
+  in October 2026; Azahar 2127.1.1 no longer maps the DSP's memory for it,
+  and the game stops at boot.
 - About 13 % of the DSP's time while a tail plays (OpenDSP's figure), none
   once it has died away; the CPU only matches (a few ms per change).
+- Sleep unloads the firmware, so the effect is set again on waking.
+  libctru calls the newest DSP hook first: `dsp_reverb.cpp`'s runs before
+  ndsp's and OpenDSP's own, while the mailbox still refuses. A setting that
+  fails is tried again for some 3 s (at 50 ms, then twice as long each
+  time), the voices dry meanwhile; the log says `set at try N`.
 
 Not done:
 - **The N64's own effect.** OpenDSP's reverb is matched in decay, loudness,

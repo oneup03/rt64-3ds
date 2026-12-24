@@ -23,18 +23,85 @@ recomp3ds::ReverbConfig g_pending;
 bool g_has_pending = false;
 recomp3ds::ReverbConfig g_config;       // the thread's
 
-// Sleep unloads the DSP's firmware and wake loads it afresh, without the
-// effect: the thread sets it again (dsp_reverb_process). A setting made
-// while asleep failed (OpenDSP's mailbox refuses then) and is set again
-// the same way.
+// Sleep unloads the DSP's firmware and wake loads it afresh: the thread sets
+// the effect again (dsp_reverb_process), as it does one set while asleep,
+// which failed (OpenDSP's mailbox refuses then).
 dspHookCookie g_dsp_hook;
 volatile bool g_woke = false;
 void on_dsp_power(DSP_HookType type) {
     if (type == DSPHOOK_ONWAKEUP) g_woke = true;
 }
 
+// Setting the effect on the firmware can fail for a moment, above all on
+// waking: libctru calls the newest hook first, so the one above comes before
+// ndsp has the DSP running again and before OpenDSP's mailbox answers (an
+// Old 3DS woke without its reverb). So it is tried again: 50 ms later, then
+// after twice as long each time, some 3 s in all.
+constexpr int kTries = 7;
+constexpr u64 kFirstWait = SYSCLOCK_ARM11 / 20;
+recomp3ds::ReverbMatch g_match;         // g_config's settings
+int g_tries = 0;                        // made since the game set it, or since waking
+bool g_owed = false;                    // g_match is still to be set
+u64 g_try_at = 0;
+
+void set_running(bool on, float early) {
+    if (!on && !g_running) return;
+    g_running = on;
+    g_early = early;
+    g_generation = g_generation + 1;
+}
+
+// g_match to the firmware.
+Result send_match() {
+    const recomp3ds::ReverbMatch& m = g_match;
+    Result rc;
+    if (m.echo) {
+        // One echo: OpenDSP's delay, its reverb off.
+        opendspReverbSet(0, nullptr);
+        opendspDelayConfig cfg = {};
+        cfg.struct_size = sizeof(cfg);
+        cfg.delay_ms = m.delay_ms;
+        cfg.feedback = m.feedback;
+        cfg.damping = m.damping;
+        cfg.level = m.level;
+        rc = opendspDelaySet(0, &cfg);
+    } else {
+        opendspDelaySet(0, nullptr);
+        opendspReverbConfig cfg = {};
+        cfg.struct_size = sizeof(cfg);
+        cfg.room_size = m.room_size;
+        cfg.decay_time = m.decay_time;
+        cfg.damping = m.damping;
+        cfg.diffusion = m.diffusion;
+        cfg.width = m.width;
+        cfg.level = m.level;
+        rc = opendspReverbSet(0, &cfg);
+    }
+    if (R_SUCCEEDED(rc)) ndspAuxSetVolume(0, m.volume);
+    return rc;
+}
+
+void try_match() {
+    const Result rc = send_match();
+    g_tries++;
+    if (R_SUCCEEDED(rc)) {
+        if (g_tries > 1) fprintf(stderr, "dsp-reverb: set at try %d\n", g_tries);
+        g_owed = false;
+        set_running(true, g_match.echo ? 0.0f : g_match.early);
+        return;
+    }
+    // Meanwhile the voices play dry.
+    set_running(false, 0.0f);
+    g_owed = g_tries < kTries;
+    if (g_tries == 1 || !g_owed)
+        fprintf(stderr, "dsp-reverb: OpenDSP's %s not set (%08lX), the voices play dry%s\n", g_match.echo ? "delay" : "reverb",
+                (unsigned long)rc, g_owed ? "; trying again" : "");
+    g_try_at = svcGetSystemTick() + (kFirstWait << (g_tries - 1));
+}
+
 void apply(const recomp3ds::ReverbConfig& c) {
     g_config = c;
+    g_owed = false;
     // The game's effect as set (each change), with or without OpenDSP.
     fprintf(stderr, "dsp-reverb: effect %u sections, %lu samples at %lu Hz\n", (unsigned)c.count, (unsigned long)c.length, (unsigned long)c.rate);
     for (int i = 0; i < c.count; i++) {
@@ -46,57 +113,23 @@ void apply(const recomp3ds::ReverbConfig& c) {
         if (g_running) {
             opendspReverbSet(0, nullptr);
             opendspDelaySet(0, nullptr);
-            g_running = false;
-            g_early = 0.0f;
-            g_generation = g_generation + 1;
+            set_running(false, 0.0f);
         }
         return;
     }
     recomp3ds::ReverbResponse n64, matched;
-    const recomp3ds::ReverbMatch m = recomp3ds::reverb_match(c, &n64, &matched);
+    g_match = recomp3ds::reverb_match(c, &n64, &matched);
+    const recomp3ds::ReverbMatch& m = g_match;
     if (m.echo) {
-        // One echo: OpenDSP's delay, its reverb off.
         fprintf(stderr, "dsp-reverb: one echo, RT60 %.2f s -> OpenDSP delay %.1f ms feedback %.2f damping %.2f level %.2f return %.2f\n",
                 n64.rt60, m.delay_ms, m.feedback, m.damping, m.level, m.volume);
-        opendspReverbSet(0, nullptr);
-        opendspDelayConfig dcfg = {};
-        dcfg.struct_size = sizeof(dcfg);
-        dcfg.delay_ms = m.delay_ms;
-        dcfg.feedback = m.feedback;
-        dcfg.damping = m.damping;
-        dcfg.level = m.level;
-        if (R_FAILED(opendspDelaySet(0, &dcfg))) {
-            fprintf(stderr, "dsp-reverb: opendspDelaySet failed; the voices play dry\n");
-            g_running = false;
-            return;
-        }
-        ndspAuxSetVolume(0, m.volume);
-        g_running = true;
-        g_early = 0.0f;
-        g_generation = g_generation + 1;
-        return;
+    } else {
+        fprintf(stderr, "dsp-reverb: RT60 %.2f s, energy %.3f -> early %.2f dry; OpenDSP room %.2f decay %.2f s damping %.2f diffusion %.2f level %.2f "
+                "return %.2f (model: RT60 %.2f s, energy %.3f)\n", n64.rt60, n64.energy, m.early, m.room_size, m.decay_time, m.damping, m.diffusion,
+                m.level, m.volume, matched.rt60, matched.energy);
     }
-    fprintf(stderr, "dsp-reverb: RT60 %.2f s, energy %.3f -> early %.2f dry; OpenDSP room %.2f decay %.2f s damping %.2f diffusion %.2f level %.2f "
-            "return %.2f (model: RT60 %.2f s, energy %.3f)\n", n64.rt60, n64.energy, m.early, m.room_size, m.decay_time, m.damping, m.diffusion,
-            m.level, m.volume, matched.rt60, matched.energy);
-    opendspDelaySet(0, nullptr);
-    opendspReverbConfig cfg = {};
-    cfg.struct_size = sizeof(cfg);
-    cfg.room_size = m.room_size;
-    cfg.decay_time = m.decay_time;
-    cfg.damping = m.damping;
-    cfg.diffusion = m.diffusion;
-    cfg.width = m.width;
-    cfg.level = m.level;
-    if (R_FAILED(opendspReverbSet(0, &cfg))) {
-        fprintf(stderr, "dsp-reverb: opendspReverbSet failed; the voices play dry\n");
-        g_running = false;
-        return;
-    }
-    ndspAuxSetVolume(0, m.volume);
-    g_running = true;
-    g_early = m.early;
-    g_generation = g_generation + 1;
+    g_tries = 0;
+    try_match();
 }
 
 }   // namespace
@@ -151,19 +184,20 @@ void recomp3ds::dsp_reverb_process() {
     recomp3ds::ReverbConfig c;
     if (take) { c = g_pending; g_has_pending = false; }
     LightLock_Unlock(&g_lock);
-    if (g_woke) {
-        // After sleep: the effect the game has now, set again.
-        g_woke = false;
-        if (!take) c = g_config;
-        fprintf(stderr, "dsp-reverb: the DSP woke: the effect set again\n");
-        const u64 t0 = svcGetSystemTick();
-        apply(c);
-        g_ticks = g_ticks + (uint32_t)(svcGetSystemTick() - t0);
-        return;
-    }
-    if (!take || c.same(g_config)) return;
     const u64 t0 = svcGetSystemTick();
-    apply(c);
+    if (g_woke) {
+        // After sleep: the effect set again, once the other hooks have run.
+        g_woke = false;
+        if (g_has_reverb && g_config.count != 0 && g_config.rate != 0) {
+            fprintf(stderr, "dsp-reverb: the DSP woke: the effect to be set again\n");
+            g_owed = true;
+            g_tries = 0;
+            g_try_at = t0 + kFirstWait;
+        }
+    }
+    if (take && !c.same(g_config)) apply(c);
+    else if (g_owed && (s64)(t0 - g_try_at) >= 0) try_match();
+    else return;
     g_ticks = g_ticks + (uint32_t)(svcGetSystemTick() - t0);
 }
 
