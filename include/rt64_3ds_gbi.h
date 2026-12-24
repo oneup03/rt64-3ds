@@ -16,6 +16,12 @@
  * (RenderDesc::hud_bottom_background_at_run_time); frames without it show
  * black there. Once anywhere in the frame's lists.
  *
+ * gEX3DSBottomUnchanged(gfx): the touch screen keeps the image it has, and
+ * the game leaves its touch-screen draws out of this frame's lists (any it
+ * has are not drawn). Text, button fills or a picture that changed there
+ * wait for a frame with the draws: rt64_3ds::bottom_wants_draws() is true
+ * until one comes. Once anywhere in the frame's lists.
+ *
  * gEX3DSFrameNotShown(gfx): the game will never swap this frame in (it skips
  * the swap): it is drawn, so what it draws off screen is there for later
  * frames, but neither screen changes, and no in-between frame is drawn
@@ -42,6 +48,7 @@
 #define RT64_3DS_MARKER_NOT_SHOWN 4
 #define RT64_3DS_MARKER_FOG_START 5
 #define RT64_3DS_MARKER_FOG_END 6
+#define RT64_3DS_MARKER_UNCHANGED 7
 
 #define gEX3DSBottomScreen(pkt, dx, dy)                                                         \
     {                                                                                           \
@@ -63,6 +70,13 @@
         Gfx *_g3ds = (Gfx *)(pkt);                                                              \
         _g3ds->words.w0 = ((unsigned int)G_SPNOOP << 24) | RT64_3DS_MARKER_MAGIC;               \
         _g3ds->words.w1 = (unsigned int)RT64_3DS_MARKER_BACKGROUND << 28;                       \
+    }
+
+#define gEX3DSBottomUnchanged(pkt)                                                              \
+    {                                                                                           \
+        Gfx *_g3ds = (Gfx *)(pkt);                                                              \
+        _g3ds->words.w0 = ((unsigned int)G_SPNOOP << 24) | RT64_3DS_MARKER_MAGIC;               \
+        _g3ds->words.w1 = (unsigned int)RT64_3DS_MARKER_UNCHANGED << 28;                        \
     }
 
 #define gEX3DSFrameNotShown(pkt)                                                                \

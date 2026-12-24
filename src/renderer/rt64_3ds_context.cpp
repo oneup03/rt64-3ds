@@ -113,6 +113,7 @@ std::atomic<bool> g_bottom_on{ false };
 const uint16_t* volatile g_bottom_console = nullptr;
 std::atomic<bool> g_bottom_console_changed{ false };
 std::atomic<uint32_t> g_bottom_last_copy_ms{ 0 };   // 0: none yet
+std::atomic<bool> g_bottom_wants_draws{ false };    // rt64_3ds::bottom_wants_draws
 // set_bottom_fills (any thread), taken by the renderer under the lock when
 // the version moved.
 rt64_3ds::BottomFill g_bottom_fills[rt64_3ds::kBottomFillsMax] = {};
@@ -190,6 +191,7 @@ Thread g_thread = nullptr;
 volatile u32 g_done_bytes = 0, g_total_bytes = 0; // the job being written
 volatile u64 g_progress_tick = 0;                // its last completed request
 volatile bool g_abort = false;                   // quitting: stop between requests
+volatile bool g_pausing = false;                 // the renderer itself is writing one (no memory for a copy)
 volatile bool g_stall_noted = false;
 volatile int g_state = 0;                        // 0 none, 1 writing, 2 written, 3 failed, 4 refused
 char g_message[64] = "";
@@ -1529,7 +1531,9 @@ private:
             // RenderDesc::depth_to_rdram_every, or its Old 3DS value.
             depth_every_ = !new_3ds_ && desc.depth_to_rdram_every_old3ds > 0 ? desc.depth_to_rdram_every_old3ds
                                                                               : (desc.depth_to_rdram_every > 0 ? desc.depth_to_rdram_every : 1);
-            if (desc.depth_to_rdram) fprintf(stderr, "rt64-3ds: depth written to RDRAM every %d game frame(s); %s\n", depth_every_,
+            depth_blocks_ = desc.depth_to_rdram_blocks;
+            if (desc.depth_to_rdram) fprintf(stderr, "rt64-3ds: depth written to RDRAM every %d game frame(s)%s; %s\n", depth_every_,
+                                             depth_blocks_ ? ", a pixel a block" : "",
                                              desc.force_lod_branch ? "always the near LOD model" : "the game's own level of detail");
             interp_.set_cull_dl(desc.cull_dl);
             {
@@ -3505,6 +3509,14 @@ public:
         // Snapshot RDRAM and the task now; the slow SD write happens after
         // this frame is drawn (the game thread keeps changing RDRAM).
         if (capture_copy_ == nullptr) capture_copy_ = capture::take_copy();
+        if (capture_copy_ == nullptr && !pair_second && capture_notice_due()) {
+            // Written on this thread, below: the touch screen's line that
+            // says so has to be on it first.
+            capture_pair_next_ = false;
+            capture_pair_ = pair_first;
+            want = (int)frames_ + 1;
+            return;
+        }
         if (capture_copy_ == nullptr) {
             // No memory for the copy (a game whose RDRAM model leaves the
             // console little, Dinosaur Planet's 72 MB): written now, from
@@ -3523,7 +3535,9 @@ public:
             const capture::Piece pieces[2] = { { task, (u32)sizeof(OSTask) }, { rdram_, 16u * 1024 * 1024 } };
             capture::g_total_bytes = 16u * 1024 * 1024 + (u32)sizeof(OSTask);   // the progress lines' total
             capture::g_done_bytes = 0;
+            capture::g_pausing = true;
             const bool ok = capture::write_file(name, pieces, 2, true);
+            capture::g_pausing = false;
             const float secs = (float)(svcGetSystemTick() - t0) / (float)SYSCLOCK_ARM11;
             if (ok) {
                 fprintf(stderr, "rt64-3ds: capture written (%s, the first 16 MB of RDRAM) in %.1f s\n", name, secs);
@@ -3542,6 +3556,19 @@ public:
         capture_task_ = *task;
         fprintf(stderr, "rt64-3ds: captured gfx task of frame %u\n", frames_);
         fb_capture_pending_ = true;   // the next frame begin saves what this task rendered
+    }
+
+    // Whether text on its way to the touch screen should be waited for: drawn
+    // there with a list that has the game's HUD (not each one
+    // has: FrameRecord::bottom_unchanged), and on the screen by the second list after.
+    int notice_lists_ = 0, notice_drawn_ = 0;
+    bool capture_notice_due() {
+        if (g_bottom_on.load(std::memory_order_relaxed) && ++notice_lists_ < 30) {
+            notice_drawn_ = g_bottom_console_changed.load() ? 0 : notice_drawn_ + 1;
+            if (notice_drawn_ < 3) return true;
+        }
+        notice_lists_ = notice_drawn_ = 0;
+        return false;
     }
 
     // After C3D_FrameBegin the eye target still holds the previous frame
@@ -3909,6 +3936,10 @@ public:
                 const uint16_t v = zp >= 1.0f ? 0xFFFC : n64_depth(zp);
                 const uint32_t vv = (uint32_t)v | ((uint32_t)v << 16);
                 const int x0 = gx * grid_bx_, x1 = std::min(x0 + grid_bx_, geo_.w);
+                if (depth_blocks_) {        // RenderDesc::depth_to_rdram_blocks
+                    *(uint16_t*)(z + (uint32_t)(gy * grid_by_) * pitch + ((x0 * 2) ^ 2)) = v;
+                    continue;
+                }
                 for (int y = gy * grid_by_; y < gy * grid_by_ + grid_by_ && y < geo_.h; y++) {
                     uint8_t* row = z + (uint32_t)y * pitch;
                     int x = x0;
@@ -5144,13 +5175,28 @@ public:
         bg_ready_ = set;
         return true;
     }
+    // Whether something of the touch screen's own changed since it was drawn:
+    // the text, the fills, the picture behind or the game's place there.
+    bool bottom_changed() const {
+        return !bottom_shown_ || g_bottom_console_changed.load() || g_bottom_fill_version.load() != fills_version_ ||
+               (bg_stage_ != nullptr && g_bottom_bg_version.load() != bg_version_) ||
+               bottom_drawn_geo_[0] != bottom_scale_ || bottom_drawn_geo_[1] != bottom_ox_ || bottom_drawn_geo_[2] != bottom_oy_;
+    }
     // After a game frame's eyes (vb: its vertices, n of them; the six after
     // them the ghost quad's, then the fills' and the text's).
     void bottom_pass(GpuVertex* vb, size_t n) {
         if (bottom_ == nullptr || !g_bottom_on.load(std::memory_order_relaxed)) {
             bottom_shown_ = false;
+            g_bottom_wants_draws.store(false);
             return;
         }
+        if (frame_.bottom_unchanged) {
+            // The image stays. A change of the screen's own takes the
+            // game's draws too, which this frame does not have.
+            if (bottom_changed()) g_bottom_wants_draws.store(true);
+            return;
+        }
+        g_bottom_wants_draws.store(false);
         bdraws_.clear();
         bool depth_used = false;
         for (const rt64_3ds::DrawRecord& d : frame_.draws) {
@@ -5549,6 +5595,7 @@ public:
     float screen_cull_base_ = -1.0f;            // the screen cull's base slack (fraction of the frame), < 0 off
     int depth_writes_due_ = 0;                  // game frames since the depth was last written to RDRAM
     int depth_every_ = 1;                       // RenderDesc::depth_to_rdram_every for this console
+    bool depth_blocks_ = false;                 // RenderDesc::depth_to_rdram_blocks
     std::vector<uint8_t> classes_;
     uint32_t class_count_[9] = {};   // last frame's draws per StereoClass, [7] = reticle quads, [8] view model
     bool hud_cam_is_world_ = false;  // this frame's HUD camera is its world (RenderDesc::hud_camera_id)
@@ -5784,6 +5831,7 @@ void rt64_3ds::set_bottom_background(const uint16_t* pixels) {
     }
     LightLock_Unlock(&bottom_bg_lock());
 }
+bool rt64_3ds::bottom_wants_draws() { return g_bottom_wants_draws.load(std::memory_order_relaxed); }
 uint32_t rt64_3ds::bottom_idle_ms() {
     const uint32_t t = g_bottom_last_copy_ms.load();
     return t == 0 ? UINT32_MAX : now_ms() - t;
@@ -5792,6 +5840,7 @@ void rt64_3ds::request_capture() { g_capture_request = true; }
 void rt64_3ds::request_frame_sequence(int count) { g_seq_request = count; }
 void rt64_3ds::request_capture_pair() { g_pair_request = true; }
 int rt64_3ds::capture_state() { return capture::g_state; }
+bool rt64_3ds::capture_pausing() { return capture::g_pausing; }
 const char* rt64_3ds::capture_message(int* seq) { return capture::message(seq); }
 bool rt64_3ds::capture_stop(int timeout_ms) {
     // Quitting: the writer stops between requests and closes its file, so

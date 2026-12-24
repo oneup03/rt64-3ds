@@ -158,7 +158,7 @@ renderer can't find out from the display lists:
 | `sample_drawn_frame` | For games that copy strips of the frame just drawn into images with texture rectangles and draw with them (Goemon's menu rims): a copy of each eye's frame is kept for the frames that do it. |
 | `force_lod_branch` | `true` (the desktop frontends' setting) always draws the near model of a `gSPBranchLessZ` pair. Set it `false` to keep the game's own level of detail, which is cheaper (Banjo and, since 2026-10-14, DK64 on both consoles). |
 | `cull_dl` | `true`: `gSPCullDisplayList` ends a list whose tested vertices all lie off one side of the visible area, as the RSP does (the AND of the vertices' clip codes), with a quarter of the frame's width and height of slack each way for the eyes' shifts and the in-betweens; the object's draws, vertex transforms and texture loads are skipped. The desktop renderer ignores the command, so this was off until 2026-10-14. DK64 tests up to 40 objects a frame: its three captures lost 12-31 % of their draws and 9-29 % of their interpreted commands with the renders pixel-identical (the culled objects were being clipped away triangle by triangle); Banjo never uses it, since its 3DS build keeps the game's own CPU culling on (`culling_patches.c`, the frustum widened 1.25x), while DK64's recomp patches disable the game's for widescreen. The frame line's `culldl N/M` is lists ended / tests. |
-| `depth_to_rdram` | Only for games that read the depth buffer on the CPU (DK64's camera). It costs a read-back every frame: the renderer's 8x8 grid is read from the GPU's depth copy (the auto-convergence and the aim depth use it too), then the whole 320x240 RDRAM buffer is filled from it, which is the expensive half (about 2 ms a frame on a New 3DS, three times that at the Old clock, on the renderer's core). `depth_to_rdram_every` fills it every Nth game frame instead (`depth_to_rdram_every_old3ds` is the Old 3DS's value); the grid is still read every frame, so nothing else changes. DK64 sets 2 on an Old 3DS. With `frame_interpolation` it needs `double_eyes`: with one set of eye targets the depth read back would be the in-between's, so every list goes without one. The write-back is the last game frame's, done while the next list is read: when that list changed the frame size (`frame_sizes`), the write is skipped, as it went out at the new size. Only a frame with a triangle that updates depth (`Z_UPD`) on the screen is written back: Dinosaur Planet's 640x480 menus keep naming its 320x240 depth buffer at 0x80200000, and 640x480 of depth written there ran 324 KB into the game's memory pool 1, whose slot list then looped (a hang at the game select). |
+| `depth_to_rdram` | Only for games that read the depth buffer on the CPU (DK64's camera). It costs a read-back every frame: the renderer's 8x8 grid is read from the GPU's depth copy (the auto-convergence and the aim depth use it too), then the whole 320x240 RDRAM buffer is filled from it, which is the expensive half (about 2 ms a frame on a New 3DS, three times that at the Old clock, on the renderer's core). `depth_to_rdram_every` fills it every Nth game frame instead (`depth_to_rdram_every_old3ds` is the Old 3DS's value); the grid is still read every frame, so nothing else changes. Better, where the game reads it in one place: `depth_to_rdram_blocks` writes only the first pixel of each 8x8 block (1200 stores for 76800), cheap enough for every frame, and the game's own sampling is patched to read there (`x & ~7`, `y & ~7`; DK64's `patches/depth_3ds.c`). DK64 set `depth_to_rdram_every_old3ds` to 2 before. With `frame_interpolation` it needs `double_eyes`: with one set of eye targets the depth read back would be the in-between's, so every list goes without one. The write-back is the last game frame's, done while the next list is read: when that list changed the frame size (`frame_sizes`), the write is skipped, as it went out at the new size. Only a frame with a triangle that updates depth (`Z_UPD`) on the screen is written back: Dinosaur Planet's 640x480 menus keep naming its 320x240 depth buffer at 0x80200000, and 640x480 of depth written there ran 324 KB into the game's memory pool 1, whose slot list then looped (a hang at the game select). |
 | `rules` as depth cameras | Every `World` rule of kind `Any` or `Perspective`, ranges included, names the depth cameras (the depth statistics, auto-convergence, the aim depth, the cut test; up to 8 rules): a game that tags its camera `0x10 + selector` gives `{0x10, 0x1F}`. None: `frame_head_proj_id`. |
 | `autoconv` | Tuning for depth-driven auto-convergence: the screen region measured, history length and approach/retreat rates. The defaults are DK64's; Banjo's cutscenes (close-ups low in the frame, cuts at 20 fps) wanted 0.9 / 5 / 0.4 / 1.8. |
 | `autoconv.near_clamp` | How near convergence may come, in world units (DK64 4, Goemon 2). |
@@ -1694,13 +1694,14 @@ gEX3DSTopScreen(gfx++);                // back to the top screen (a list's end d
     Mountain (Azahar): 92% of game frames a strip of about 120 columns
     (the life icon to the spinning jiggy and Mumbo token), the rest whole
     (the 30-frame refresh, the performance monitor's line once a second).
-    DK64 in play redraws whole every game frame: its melons bob on the
-    right and its icons spin on the left, so the changed columns span
-    about 12 to 309. A HUD that animates at both edges gets no strip; one
-    whose motion stays on one side does. TEXEL1's coordinates count only
-    for a draw that samples a TEXEL1: otherwise they're whatever the next
-    tile was left with (in DK64 that changed every frame, and made every
-    rectangle look changed).
+    DK64 in play redrew whole every game frame while its HUD moved: its
+    melons bob on the right and its icons spin on the left, so the
+    changed columns spanned about 12 to 309 (its HUD is a still picture
+    now, `gEX3DSBottomUnchanged` below). A HUD that animates at both
+    edges gets no strip; one whose motion stays on one side does. TEXEL1's
+    coordinates count only for a draw that samples a TEXEL1: otherwise
+    they're whatever the next tile was left with (in DK64 that changed
+    every frame, and made every rectangle look changed).
   - The console's text reaches its texture through the GX transfer engine
     when it changed (a display transfer tiles it, a texture copy pads it
     to the texture's 256 texels), and the combiner makes its black
@@ -1740,6 +1741,15 @@ gEX3DSTopScreen(gfx++);                // back to the top screen (a list's end d
   (Azahar, New 3DS: a whole redraw 1.3 to 0.8 ms, an unchanged frame's
   comparison 0.27 to 0.18). `tools/dl_test` doesn't
   draw it (`DL_RENDER_BOTTOM` shows black behind those frames).
+- `gEX3DSBottomUnchanged` (once anywhere in a list): the touch screen
+  keeps its image, and the game leaves its touch-screen draws out of that
+  list, for a HUD that is a still picture most of the time. Nothing of the
+  list's or the renderer's work for that screen is left in such a frame.
+  The text, a button's fill or the picture behind changing takes a frame
+  with the draws: `rt64_3ds::bottom_wants_draws()` is true until the game
+  sends one. The game's part is to know when what it shows changed, and to
+  send the draws until a list with them has really been drawn (one it drops
+  doesn't count). DK64's is `patches/hud_3ds.c`.
 - The console (status lines, touch buttons, alerts) writes a copy of its
   framebuffer in linear memory while the renderer has the screen
   (`screen_bottom_update`, log.cpp; reserved at boot by

@@ -202,7 +202,9 @@ void watch(void*) {
         // HOME Menu or sleep has the application: the main thread and the
         // frames stop there by design.
         const bool quiet = g_paused.load(std::memory_order_relaxed) || !aptIsActive() || resumed;
-        if (frames != last_frames || frames == 0 || beat == 0 || quiet) { last_frames = frames; frames_since = now; }
+        // Nor while the renderer writes a frame capture: its alert, cleared
+        // after, took the line that says the capture is saved with it.
+        if (frames != last_frames || frames == 0 || beat == 0 || quiet || rt64_3ds::capture_pausing()) { last_frames = frames; frames_since = now; }
         const int busy0 = recomp3ds::loadmon_peek(0), busy1 = recomp3ds::loadmon_peek(1), busy2 = recomp3ds::loadmon_peek(2);
         // The runtime's counts a second since the last pass: e queued
         // external messages, f not sent, r game thread resumes, t timer

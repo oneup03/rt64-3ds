@@ -342,9 +342,16 @@ struct RenderDesc {
     // frames old, which DK64's camera and sun tests tolerate. The grid
     // itself, which the auto-convergence and the aim depth use, is read
     // every frame whatever this says. 1 by default; depth_to_rdram_every_old3ds
-    // is the Old 3DS's value when above 0 (DK64 sets 2).
+    // is the Old 3DS's value when above 0 (DK64 set 2
+    // before depth_to_rdram_blocks).
     int depth_to_rdram_every = 1;
     int depth_to_rdram_every_old3ds = 0;
+    // depth_to_rdram_blocks: only the first pixel of each 8x8 block is written
+    // (a block is one value of the grid): 1200 stores for 76800 pixels, cheap
+    // enough for every frame on an Old 3DS. For a game whose own sampling is
+    // patched to read there (x & ~7, y & ~7); its other pixels stay as they
+    // were.
+    bool depth_to_rdram_blocks = false;
     // eye_depth16: 16-bit depth buffers for the eyes instead
     // of 24-bit depth + stencil (nothing uses stencil): half the depth
     // traffic. 65536 steps of z/w, against the N64's own 18-bit z.
@@ -667,6 +674,9 @@ void set_bottom_fills(const BottomFill* fills, int count);
 // (copied; nullptr: none). Any thread; the renderer takes it at the next
 // game frame drawn there, a later one at most every few frames.
 void set_bottom_background(const uint16_t* pixels);
+// The touch screen needs a frame with the game's draws (its text, fills or
+// picture changed under frames marked gEX3DSBottomUnchanged). Any thread.
+bool bottom_wants_draws();
 uint32_t bottom_idle_ms();     // since the last copy to the touch screen was queued (UINT32_MAX: none)
 
 // Save the next frame for the host tools: its gfx task and RDRAM
@@ -675,6 +685,7 @@ uint32_t bottom_idle_ms();     // since the last copy to the touch screen was qu
 // earlier one is still being written, it is refused (capture_message says so).
 void request_capture();
 int capture_state();    // 0 none, 1 being written, 2 written, 3 failed, 4 refused
+bool capture_pausing(); // one is being written by the renderer itself (no memory for a copy): no frame comes meanwhile
 // The last capture event as one line for the touch screen ("Capture saved:
 // gfx_task3.bin (11 s)", "Capture refused: ..."); *seq changes with each.
 const char* capture_message(int* seq);

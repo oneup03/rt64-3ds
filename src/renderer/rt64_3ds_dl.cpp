@@ -3275,6 +3275,7 @@ struct Interpreter::Impl {
                             bottom_dy = bottom ? (float)((int32_t)(w1 << 20) >> 20) : 0.0f;
                         }
                         else if (sop == 3) out->bottom_background = true;
+                        else if (sop == 7) out->bottom_unchanged = true;
                     }
                     break;
                 case G_EXTENDED: {

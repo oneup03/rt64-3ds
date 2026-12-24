@@ -648,18 +648,13 @@ void update_gfx_inner() {
             if (select_since == 0) select_since = now;
             else if (!fired && now - select_since > SYSCLOCK_ARM11 && (held & rosalina_keys() & ~KEY_SELECT) == 0) {
                 fired = true;
-                if (recomp3ds::settings_debug_capture() == 2) {
-                    rt64_3ds::request_capture_pair();
-                    recomp3ds::screen_printf("\x1b[28;0H%-39s", "Saving a pair of frame captures...");
-                }
-                else if (recomp3ds::settings_debug_capture()) {
-                    rt64_3ds::request_capture();
-                    recomp3ds::screen_printf("\x1b[28;0H%-39s", "Saving a frame capture...");
-                }
-                else {
-                    rt64_3ds::request_screenshot();
-                    recomp3ds::screen_printf("\x1b[28;0H%-39s", "Saving a screenshot...");
-                }
+                // The line first, and flushed: a capture may stop the renderer.
+                const int kind = recomp3ds::settings_debug_capture();
+                recomp3ds::screen_printf("\x1b[28;0H%-39s", kind == 2 ? "Saving a pair of frame captures..." : kind ? "Saving a frame capture..." : "Saving a screenshot...");
+                recomp3ds::screen_flush();
+                if (kind == 2) rt64_3ds::request_capture_pair();
+                else if (kind) rt64_3ds::request_capture();
+                else rt64_3ds::request_screenshot();
                 gfxFlushBuffers();
             }
         }
